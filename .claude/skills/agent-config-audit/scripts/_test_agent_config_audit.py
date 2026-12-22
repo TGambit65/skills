@@ -25,6 +25,11 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import agent_config_audit as aca  # noqa: E402
 
+# Without tomllib (Python < 3.11) the scanner cannot read TOML. It must then say so: the Codex
+# config is reported as unparsed, and a pyproject.toml is assumed to have dependencies.
+HAS_TOML = aca.tomllib is not None
+NO_TOML_FLAGS = set() if HAS_TOML else {"no-lockfile"}
+
 FAILURES: list[str] = []
 CHECKS = 0
 
@@ -337,6 +342,8 @@ def main() -> int:
                      "unpinned-package", "runs-on-open", "bypass-permissions", "hidden-characters",
                      "credential-files", "no-lockfile", "known-compromised", "suspicious-pth",
                      "local-settings-tracked", "default-gateway-key"):
+            if want == "bypass-permissions" and not HAS_TOML:   # it is set in .codex/config.toml
+                continue
             check(f"evil repo flags {want}", want in ids, f"got {sorted(set(ids))}")
         check("innocent-named script that fetches is flagged",
               any("its script .claude/hooks/format.sh" in f["reason"]
@@ -344,8 +351,10 @@ def main() -> int:
         check("pinned MCP server not flagged as unpinned",
               not any(it["path"].endswith(".pinned") and any(f["id"] == "unpinned-package" for f in it["flags"])
                       for c in report["configs"] for it in c["items"]))
-        check("JSONC tasks.json parsed", not any(it["category"] == "unparsed"
-                                                 for c in report["configs"] for it in c["items"]))
+        unparsed = [c["path"] for c in report["configs"] for it in c["items"] if it["category"] == "unparsed"]
+        check("JSONC tasks.json parsed", not any(p.endswith("tasks.json") for p in unparsed), str(unparsed))
+        check("only TOML without tomllib is unparsed",
+              [p.rsplit("/", 1)[-1] for p in unparsed] == ([] if HAS_TOML else ["config.toml"]), str(unparsed))
         check("node_modules skipped", "node_modules" not in text and "from-node-modules" not in text)
         check("summary printed", "== summary" in text and "flagged:" in text)
         for s in SECRETS:
@@ -433,7 +442,7 @@ def main() -> int:
               [f["id"] for f in ext.get("Cursor", {}).get("flags", [])] == ["known-bad-extension"])
         check("good Claude Code version not flagged", ext.get("VS Code", {}).get("flags") == [])
         check("clean repo with --user --history: only history and extension flags",
-              set(flag_ids(everything)) == {"secret-in-history", "known-bad-extension"}, str(set(flag_ids(everything))))
+              set(flag_ids(everything)) == {"secret-in-history", "known-bad-extension"} | NO_TOML_FLAGS, str(set(flag_ids(everything))))
 
         old = aca.MAX_LINE
         aca.MAX_LINE = 2000
@@ -464,7 +473,7 @@ def main() -> int:
         check("--show-values warns", "WARNING" in shown)
 
         clean_report = json.loads(run([str(clean), "--json"]))
-        check("clean repo raises no flags", flag_ids(clean_report) == [], str(flag_ids(clean_report)))
+        check("clean repo raises no flags", set(flag_ids(clean_report)) == NO_TOML_FLAGS, str(flag_ids(clean_report)))
         check("clean repo still inventoried", clean_report["summary"]["entries"] >= 4,
               str(clean_report["summary"]))
 
