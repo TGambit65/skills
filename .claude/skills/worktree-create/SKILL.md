@@ -40,8 +40,8 @@ Read `references/worktree-setup.md`, then determine from **this** repo (not from
 - per branch, whether it **already exists** (`git rev-parse --verify --quiet refs/heads/<branch>`), so the
   subagent gets the right create command.
 
-The worktree root is `worktrees/<branch>`; confirm `worktrees/` is gitignored (`git check-ignore worktrees`) and
-add it to `.gitignore` if not. If services get started, assign each worktree a distinct port = `base + index` so
+The worktree root is `worktrees/<branch>`; confirm `worktrees/` is gitignored (`git check-ignore worktrees/`, with
+the slash: without it, a `worktrees/` rule doesn't match until the folder exists) and add it to `.gitignore` if not. If services get started, assign each worktree a distinct port = `base + index` so
 parallel servers don't collide.
 
 ## Fan out one setup subagent per branch (parallel)

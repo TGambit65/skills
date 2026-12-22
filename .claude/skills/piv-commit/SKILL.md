@@ -18,7 +18,11 @@ Turn the uncommitted work into atomic commits: one logical change per commit, ea
    secret list in step 2 **before reading any diff**, so a modified `.env` is never printed. Then read only the
    allowed paths: `git diff HEAD -- <allowed tracked paths>` for tracked changes, and for each allowed untracked
    file a content scan that prints only `file:line`, never the matching text
-   (`grep -HnIE '<patterns from step 2>' -- <file> | cut -d: -f1,2`).
+   (`grep -HnIE -e '<patterns from step 2>' -- <file> | cut -d: -f1,2`; the `-e` matters, because one
+   pattern starts with a dash). Scan tracked changes **before** you read them, printing only the file name:
+   `git diff HEAD -- <file> | grep -qE -e '<patterns>' && echo "<file>"`. A file that matches is one to stop for.
+   Note which files were **already staged** (first status column not blank or `?`): the user, or another tool, put
+   them there.
 
 2. **Stage deliberately — by explicit path, never `git add -A` / `git add .` blindly.** Screen the paths from
    step 1 first:
@@ -42,6 +46,13 @@ Turn the uncommitted work into atomic commits: one logical change per commit, ea
    it under the dominant concern or ask. **Non-interactive mode.** If the caller says the run is unattended (e.g.
    invoked by `piv-run-full-loop`), never stop to ask: make one commit under the dominant concern, list the mixed
    concerns in the body, leave the ask-first folders (step 2) unstaged, and say so.
+
+   **Check the list before every commit.** `git diff --cached --name-status` must show exactly the files meant for
+   this commit. A plain `git commit` takes everything staged, including what was there before you started. Something
+   extra: if it belongs to a later commit, unstage it (`git restore --staged -- <file>`, which keeps the edits) and
+   stage it when its turn comes; if you don't know why it is staged, ask, or in an unattended run leave it out of the
+   commit, put it back in the index afterwards and say so. A file staged only in part (`git add -p`) stays that way:
+   don't re-add the whole file without asking.
 
 4. **Write the message.** `<tag>: <atomic description>` — tag is `feat`, `fix`, `docs`, `refactor`, `test`,
    `chore`, etc., reflecting the work; the summary is specific and descriptive; add a body when the *why* isn't

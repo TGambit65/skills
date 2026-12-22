@@ -15,7 +15,7 @@ rules file against what just changed and proposes the **smallest** edit that kee
 > need *no* edit at all — adding a wrong or verbose line makes it worse.
 
 ## Input
-- `$ARGUMENTS` — optional diff range. Default: uncommitted + staged (`git diff HEAD`). If that is empty, use
+- `$ARGUMENTS` — optional diff range. Default: uncommitted + staged (`git diff HEAD`) plus untracked files. If there are none, use
   `<base>...HEAD`, where `<base>` is the detected default branch: `git symbolic-ref refs/remotes/origin/HEAD`
   (strip `refs/remotes/origin/`); if unset, the `HEAD branch` line of `git remote show origin`; if neither answers
   (no remote), use `main` or `master` only if that branch exists locally (`git rev-parse --verify --quiet <name>`)
@@ -27,7 +27,9 @@ rules file against what just changed and proposes the **smallest** edit that kee
 ## Process
 
 ### 1. See what changed
-`git diff <range>` + `git status`. Note: moved/renamed/removed files, new modules, changed conventions,
+`git diff <range>` + `git status`. A diff leaves out new files that aren't added yet, so for uncommitted work also run
+`git ls-files --others --exclude-standard` and read the ones that matter. If the only change is such files, that is
+still a change: don't fall through to `<base>...HEAD`. Note: moved/renamed/removed files, new modules, changed conventions,
 and any new invariant the change establishes.
 
 ### 2. Read the rules file as it is now

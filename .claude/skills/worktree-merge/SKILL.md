@@ -44,7 +44,8 @@ linter). Do not hardcode `pytest`/`mypy`/`pyright` — use whatever this repo ac
 2. **Create one integration branch** off the current branch, named for the set (e.g. `integration-<first>`, with a
    short suffix if there are several — keep it filesystem-safe). This is where merges are tested; the main line
    stays untouched until the end. Record where it will land, so a resumed run knows:
-   `git config branch.<integration>.integrationTarget <original>`. (Already on an `integration-*` branch from an
+   `git config branch.<integration>.integrationTarget <original>`, and where that branch is now:
+   `git config branch.<integration>.integrationBase "$(git rev-parse <original>)"`. (Already on an `integration-*` branch from an
    interrupted run? Reuse it, with the original from step 1, and continue with the branches not yet merged
    instead of creating another.)
 
@@ -58,8 +59,12 @@ linter). Do not hardcode `pytest`/`mypy`/`pyright` — use whatever this repo ac
 4. **Full validation** once all branches are merged: run the project's complete detected suite (tests + type
    checks + lint). Any failure → report it and roll back; nothing reaches the main line red.
 
-5. **Merge the integration branch into the original branch** (`git checkout <original>`, then `--no-ff`), then
-   delete the integration branch (`git branch -d`, which also drops its `integrationTarget` entry).
+5. **Check that the original branch hasn't moved.** `git rev-parse <original>` must print the commit recorded in step 2
+   (`git config --get branch.<integration>.integrationBase`). If it differs, another worktree or session committed to
+   it, and the suite never ran on that mix: merge `<original>` into the integration branch, record the new commit and
+   repeat step 4. If nothing was recorded (an older run), compare `git merge-base <original> <integration>` instead.
+   Then **merge the integration branch into the original branch** (`git checkout <original>`, then `--no-ff`), then
+   delete the integration branch (`git branch -d`, which also drops both entries).
 
 6. **Offer cleanup** — ask the user (AskUserQuestion where available; otherwise a plain question, and wait for the
    answer): remove the N worktrees and delete their feature branches, or keep them. On yes, for each branch:
