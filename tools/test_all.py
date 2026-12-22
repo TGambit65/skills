@@ -23,6 +23,8 @@ QUICK = {"contracts", "hooks corpus", "version-bump check"}
 CHECKS = [
     ("contracts", ROOT, [sys.executable, "tools/check_contracts.py"]),
     ("hooks corpus", ROOT, [sys.executable, "hooks/_test_hooks.py"]),
+    ("honeytokens hook", ROOT, [sys.executable, "hooks/honeytokens/test_honeytokens.py"]),
+    ("honeytokens setup", ROOT, [sys.executable, "hooks/honeytokens/test_setup.py"]),
     ("version-bump check", ROOT, [sys.executable, "tools/_test_version_bump.py"]),
     ("drive-screen autodrive", SK / "drive-screen", [sys.executable, "scripts/_test_autodrive.py"]),
     ("drive-screen screenctl", SK / "drive-screen", [sys.executable, "scripts/_test_screenctl.py"]),

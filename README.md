@@ -1,7 +1,7 @@
 # Cole's AI Skills
 
 > **This is TGambit65's fork of [coleam00/skills](https://github.com/coleam00/skills).** Every command on this page
-> installs this fork, not the original. It carries all of upstream through plugin 1.11.0, plus an adversarial review of
+> installs this fork, not the original. It carries all of upstream through plugin 1.13.1, plus an adversarial review of
 > every skill it had at plugin 1.5 ([record](docs/adversarial-review.md)), hardened hooks with a regression corpus, a cross-skill
 > contract checker, and the `second-brain-fix` skill. The skills and the words below are Cole Medin's unless a commit
 > says otherwise; the license is his MIT license, unchanged.
@@ -37,7 +37,7 @@ Run these two commands inside Claude Code:
 /plugin install skills@tgambit65
 ```
 
-That's it. All 40 skills, managed and read-only. To pick up a new version, refresh the marketplace and then update
+That's it. All 42 skills, managed and read-only. To pick up a new version, refresh the marketplace and then update
 the plugin from a terminal, and restart Claude Code: refreshing the marketplace alone leaves the installed copy as it
 was.
 
@@ -121,6 +121,7 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 | Skill | What it does |
 |---|---|
 | `plan-create-prd` | Interviews you into a problem-first PRD. Intent, never engineering decisions |
+| `one-problem-prd` | Focuses the next release on ONE problem for ONE user, with how you'll measure success in production, at the top of the PRD. Starts from a brain dump, an existing app, or a PRD that needs priorities. Everything else goes under Later |
 | `plan-architecture` | A working session on *how* to build it: stack, data shape, trade-offs, risks |
 | `plan-with-priorities` | Elicits what matters before recommending options, with small spikes and explicit tradeoffs |
 | `piv-slice-epic` | Slices an epic plus its architecture into PIV-sized tickets with a dependency graph |
@@ -187,6 +188,12 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 | Skill | What it does |
 |---|---|
 | `agent-config-audit` | Read-only audit of everything a repo's agent config can run on its own: Claude Code hooks and helpers, MCP servers, Codex, Cursor and Gemini CLI config, VS Code folder-open tasks, allow rules, auto-approval and plugin sources. Also checks dependencies (missing lockfiles, known-poisoned releases, code-running `.pth` files), secrets saved in `settings.local.json` or pasted into stored Claude Code and Codex conversations, and known-bad editor extensions. Flags downloads piped to a shell, encoded commands, `ANTHROPIC_BASE_URL` overrides, unpinned MCP packages and secrets in config, explains each in plain words with the fix, and never prints a secret. Point it at a repo before you open it, or at your whole code folder |
+
+**Evals: measure the experience, not just the reply**
+
+| Skill | What it does |
+|---|---|
+| `agent-experience` | Reads every whole conversation your agent had and sorts each into confirmed success, success with a grind, or failure, by what the user wanted and by agent version. Claude labels, a script counts. Works with any eval or tracing platform (a Langfuse exporter is included). The first run sets it up for your agent and rewrites the skill; `examples/northbound-gear/` shows a finished one |
 
 **Tools**
 

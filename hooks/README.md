@@ -1,6 +1,7 @@
 # Hooks
 
-Six hooks I actually run, as copy-in files, plus the test corpus that keeps them honest.
+Six hooks I actually run, as copy-in files, plus the test corpus that keeps them honest and a honeytoken tripwire in
+[`honeytokens/`](honeytokens/).
 
 A rule *asks* the agent to behave. A hook **guarantees** it. Your rules file is guidance the model reads,
 weighs against everything else in context, and follows most of the time. A hook is code the harness runs on a
@@ -40,6 +41,7 @@ Rules got ignored. Guards did not.
 | File | Event | What it does | Blocks? | On its own crash |
 |---|---|---|---|---|
 | `pre_tool_use_secrets.py` | **PreToolUse** | Refuses the routes to a credential it can see: env files, ssh keys, `.pem`/`.key`, `.aws`, `.netrc`, `.npmrc`, dumping the process environment, credential CLIs (`gh auth token`, `vault read`), and the obvious ways of hiding the filename (globs, braces, `$VAR`, `$(...)`, `base64 -d`, `xargs cat`, `eval`). Refuses irreversible mass deletes: `rm -rf`, `find -delete`, `git clean -f`, `git reset --hard`, `git push --force`. Committed `.env.example` and `rm -rf node_modules` are allowed. | **Yes** | **Fails closed** |
+| [`honeytokens/`](honeytokens/) | **PostToolBatch** + PreToolUse + UserPromptSubmit | Fake keys as tripwires. The moment one shows up in anything the agent read, it stops before the model gets another turn and the session locks. Catches what slips past a blocking hook. It has its own installer and tests. | **Yes** | Fails open, **loudly** (exit 1) |
 | `pre_tool_use_dependencies.py` | **PreToolUse** | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies this session. | **Yes** (or injects) | Fails open |
 | `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`, with credential-shaped values scrubbed. A greppable audit trail of everything the agent did. | No | Fails open |
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. | No | Fails open |
