@@ -28,7 +28,9 @@ Do not hand the user a list of commands to run; the script drives both arms.
   path-scoped rules load only when they fire, so deleting them buys back little context.
   Skill *descriptions* are different: every skill's frontmatter description is listed in
   context on every session, so a long skill list has a real per-session cost, which
-  `map_layer.py` reports separately. Hooks and permissions are never touched: they run as
+  `map_layer.py` reports separately. Rules files in subfolders are always stripped,
+  because they load as soon as the agent works there. Files a rules file pulls in with
+  `@path` are counted but left in place, since nothing loads them once it is gone. Hooks and permissions are never touched: they run as
   code and spend no attention.
 
 ---
@@ -89,9 +91,8 @@ python <skill>/scripts/run_ablation.py <repo> --task-file <task.md> --runs 2
 ```
 
 This is the whole experiment. It builds a fresh worktree per run, strips the layer in
-the stripped arm, runs the same prompt in each, restores the stripped files before
-diffing so the diff does not name its arm, captures every diff, cleans up every
-worktree, and writes results to `.ablation/<timestamp>/`.
+the stripped arm, runs the same prompt in each, captures every diff against the starting
+commit with the layer files left out so no diff names its arm, cleans up every worktree, and writes results to `.ablation/<timestamp>/`.
 
 Useful flags: `--runs 3` when the user intends to act on the result, `--scope all` to
 test the harder claim that skills and subagents have expired too, `--model`, `--jobs`

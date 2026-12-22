@@ -28,6 +28,7 @@ CHECKS = [
     ("version-bump check", ROOT, [sys.executable, "tools/_test_version_bump.py"]),
     ("drive-screen autodrive", SK / "drive-screen", [sys.executable, "scripts/_test_autodrive.py"]),
     ("drive-screen screenctl", SK / "drive-screen", [sys.executable, "scripts/_test_screenctl.py"]),
+    ("ablate-ai-layer", SK / "ablate-ai-layer", [sys.executable, "scripts/_test_ablation.py"]),
     ("edit-video captions and finalize", SK / "edit-video", [sys.executable, "scripts/_test_edit_video.py"]),
     ("edit-video media (needs numpy, scipy, soundfile, ffmpeg)", SK / "edit-video", [sys.executable, "scripts/_test_edit_video_media.py"]),
     ("second-brain-audit scanner", SK / "second-brain-audit", [sys.executable, "scripts/_test_audit.py"]),

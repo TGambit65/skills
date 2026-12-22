@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -46,8 +47,12 @@ PATTERNS: list[tuple[str, str, str, str]] = [
     (".claude/settings.local.json",      "Claude Code", ENFORCE,  "hooks and permissions"),
     # --- open standard / Codex / Amp / Gemini CLI / Zed
     ("AGENTS.md",                        "AGENTS.md",   ALWAYS,   "open standard, read by most agents"),
+    ("AGENTS.override.md",               "Codex",       ALWAYS,   "read instead of AGENTS.md"),
     (".agents/skills/*/SKILL.md",        "Codex",       ONDEMAND, "filesystem-discovered skills"),
     (".agents/rules/**/*.md",            "AGENTS.md",   ALWAYS,   "proposed rules dir"),
+    # --- Gemini CLI
+    ("GEMINI.md",                        "Gemini CLI",  ALWAYS,   "root context file"),
+    (".gemini/settings.json",            "Gemini CLI",  ENFORCE,  "config"),
     # --- Cursor
     (".cursorrules",                     "Cursor",      ALWAYS,   "legacy single-file rules"),
     (".cursor/rules/**/*.mdc",           "Cursor",      ALWAYS,   "alwaysApply decides; parsed below"),
@@ -67,6 +72,22 @@ PATTERNS: list[tuple[str, str, str, str]] = [
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build",
              "__pycache__", ".next", "target", ".ablation"}
+
+# The same files in a subfolder load when the agent works in that folder. They cost
+# nothing at the start of a session, so they are not in the always-loaded figure, but a
+# "stripped" run that leaves them behind is not stripped.
+NESTED_FILES = {"CLAUDE.md": "Claude Code", "CLAUDE.local.md": "Claude Code",
+                "AGENTS.md": "AGENTS.md", "AGENTS.override.md": "Codex",
+                "GEMINI.md": "Gemini CLI"}
+NESTED_RULES = ((".claude/rules/**/*.md", "Claude Code"), (".cursor/rules/**/*.mdc", "Cursor"))
+AGENT_DIRS = {".claude", ".agents", ".cursor", ".gemini", ".codex", ".windsurf", ".clinerules"}
+
+# `@path` in CLAUDE.md or GEMINI.md pulls that file in at the start of every session.
+# Code spans and fences are not imports.
+IMPORTS_FROM = {"Claude Code", "Gemini CLI"}
+IMPORT = re.compile(r"(?:^|(?<=\s))@([^\s`'\"<>()]+)")
+CODE = re.compile(r"^(```|~~~).*?^\1[^\n]*$|`[^`\n]*`", re.M | re.S)
+MAX_HOPS = 5
 
 # Files whose frontmatter `description` is listed in context every session even
 # though the body is on demand. Skills are the documented case for Claude Code
@@ -133,7 +154,81 @@ def classify(path: Path, default: str) -> tuple[str, str]:
     return default, ""
 
 
+def nested_files(root: Path):
+    """Yield (path, agent) for instruction files below the root. Other checkouts inside the
+    repo (worktrees, submodules) are somebody else's layer and are not entered."""
+    for here, dirs, files in os.walk(root):
+        d = Path(here)
+        if d != root:
+            if ".git" in files or ".git" in dirs:
+                dirs[:] = []
+                continue
+            for name in sorted(NESTED_FILES.keys() & set(files)):
+                yield d / name, NESTED_FILES[name]
+            for pattern, agent in NESTED_RULES:
+                if pattern.split("/", 1)[0] in dirs:
+                    for p in sorted(d.glob(pattern)):
+                        yield p, agent
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and x not in AGENT_DIRS)
+
+
+def imports_of(path: Path, root: Path) -> list[Path]:
+    """Files inside the repo that `path` pulls in with `@path`, followed to MAX_HOPS."""
+    found: list[Path] = []
+    queue = [(path, 0)]
+    while queue:
+        here, hops = queue.pop(0)
+        if hops >= MAX_HOPS:
+            continue
+        text = CODE.sub("", here.read_text(encoding="utf-8", errors="replace"))
+        for ref in IMPORT.findall(text):
+            target = Path(ref).expanduser()
+            target = target if target.is_absolute() else here.parent / target
+            try:
+                target = target.resolve()
+                target.relative_to(root)
+                usable = target.is_file()
+            except (OSError, ValueError, RuntimeError):
+                continue                    # outside the repo, or an @mention
+            if usable and target != path and target not in found:
+                found.append(target)
+                queue.append((target, hops + 1))
+    return found
+
+
 def iter_matches(root: Path):
+    """Yield every AI-layer artifact: the root patterns, then subfolder files, then imports."""
+    root = root.resolve()
+    seen: dict = {}
+    for item in root_matches(root):
+        seen[item["path"]] = item
+    for p, agent in nested_files(root):
+        rel = p.relative_to(root).as_posix()
+        if rel not in seen:
+            seen[rel] = {**describe(p, rel, agent), "kind": ONDEMAND, "nested": True,
+                         "note": "loads when the agent works in this folder"}
+    for item in list(seen.values()):
+        if item["agent"] not in IMPORTS_FROM or not item["path"].endswith(".md") \
+                or item["kind"] == ENFORCE or DESCRIPTION_LISTED.search(item["path"]):
+            continue
+        for p in imports_of(root / item["path"], root):
+            rel = p.relative_to(root).as_posix()
+            old = seen.get(rel)
+            if old is None or (old["kind"] == ONDEMAND and item["kind"] == ALWAYS):
+                seen[rel] = {**(old or describe(p, rel, item["agent"])), "kind": item["kind"],
+                             "note": f"imported by {item['path']}"}
+                if old is None:
+                    seen[rel]["imported"] = True
+    yield from seen.values()
+
+
+def describe(p: Path, rel: str, agent: str) -> dict:
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return {"path": rel, "agent": agent, "bytes": p.stat().st_size,
+            "chars": len(text), "lines": len(text.splitlines())}
+
+
+def root_matches(root: Path):
     """Yield one record per AI-layer artifact under root: path, agent, kind, size, and listed description cost."""
     seen = set()
     for pattern, agent, default, note in PATTERNS:
@@ -149,17 +244,8 @@ def iter_matches(root: Path):
                 continue
             seen.add(rp)
             kind, why = classify(p, default)
-            text = p.read_text(encoding="utf-8", errors="replace")
-            item = {
-                "path": rp.as_posix(),
-                "agent": agent,
-                "kind": kind,
-                "note": why or note,
-                "bytes": p.stat().st_size,
-                # The token estimate is characters / 4; bytes overstate it for non-ASCII text.
-                "chars": len(text),
-                "lines": len(text.splitlines()),
-            }
+            # `chars`, not bytes, feeds the token estimate: bytes overstate non-ASCII text.
+            item = {**describe(p, rp.as_posix(), agent), "kind": kind, "note": why or note}
             if DESCRIPTION_LISTED.search(rp.as_posix()):
                 fm = frontmatter(p)
                 # `disable-model-invocation: true` keeps the description out of the
