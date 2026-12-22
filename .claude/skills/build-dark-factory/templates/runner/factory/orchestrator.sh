@@ -460,6 +460,13 @@ while [ "$SLOTS" -gt 0 ]; do
         # Not a failure: the branch or its base moved, and merge.sh put it back to `open`.
         # Parking it here undid that, so every stale branch ended up with a person.
         log "REQUEUED $TARGET - it will be validated again"
+      elif [ "$MERGE_RC" -eq 6 ]; then
+        # GitHub has not answered yet. The PR stays `passed`, so the next tick asks again;
+        # this one goes on with the rest of the queue.
+        log "WAITING $TARGET - GitHub has not worked out yet if it can merge"
+        EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
+        SLOTS=$SLOTS_LEFT
+        continue
       elif [ "$MERGE_RC" -eq 0 ]; then
         bash factory/deploy.sh || log "DEPLOY_FAILED after merging $TARGET - the merge stands; see the log above"
       else

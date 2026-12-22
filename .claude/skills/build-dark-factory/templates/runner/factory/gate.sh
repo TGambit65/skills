@@ -300,6 +300,7 @@ case "$DECISION" in
     case "$MERGE_RC" in
       0) : ;;
       5) echo "GATE_REQUEUED pr=$PR_FILE  the branch or its base moved; it will be validated again" ;;
+      6) echo "GATE_PASS_WAITING pr=$PR_FILE  GitHub has not worked out yet if it can merge; the next tick asks again" ;;
       *) fail "merge failed - leaving the PR for a human" ;;
     esac
     ;;

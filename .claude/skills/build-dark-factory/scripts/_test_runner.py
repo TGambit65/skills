@@ -41,6 +41,7 @@ so by name.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -979,6 +980,91 @@ def test_a_push_after_the_verdict_is_revalidated(f: Factory):
     f.tick()
     ok(f.state_of(pr) == "open", f"the dispatcher left a requeued PR at {f.state_of(pr)}")
     ok(not (f.root / "late.py").exists(), "the unvalidated commit reached main")
+
+
+# `gh` for one PR. `answers` holds one "mergeable mergeStateStatus" per question; the last one
+# stays. Labels are kept, because on this backend they ARE the state.
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, pathlib, subprocess, sys
+here = pathlib.Path(__file__).parent
+db = json.loads((here / "db.json").read_text())
+a = sys.argv[1:]
+kind, verb = a[0], a[1]
+if verb == "view":
+    out = dict(number=7, title="gad", body="Closes #3", state="OPEN", comments=[], mergedAt=None,
+               labels=[{"name": n} for n in db[kind]], headRefName="factory/gh", baseRefName="main",
+               isCrossRepository=False, isDraft=False, url="", author={"login": "bot"}, headRefOid="")
+    if "isDraft" in a[-1]:
+        db["asked"] += 1
+        now = db["answers"].pop(0) if len(db["answers"]) > 1 else db["answers"][0]
+        out["mergeable"], out["mergeStateStatus"] = now.split()
+        if out["mergeStateStatus"] == "null":
+            out["mergeStateStatus"] = None
+    print(json.dumps(out))
+elif verb == "edit":
+    for flag, name in zip(a[3::2], a[4::2]):
+        (db[kind].append if flag == "--add-label" else db[kind].remove)(name)
+elif verb == "merge":
+    db["merged"] = True
+    subprocess.run("git push -q origin origin/factory/gh:main", shell=True, check=True)
+(here / "db.json").write_text(json.dumps(db))
+"""
+
+
+def github_merge(f: Factory, *answers: str):
+    """merge.sh on a validated GitHub PR, with GitHub giving these answers in turn."""
+    f.write("fakebin/gh", FAKE_GH)
+    os.chmod(f.root / "fakebin/gh", 0o755)
+    f.write("fakebin/db.json", json.dumps(
+        {"pr": ["factory:approved"], "issue": ["factory:in-progress"], "answers": list(answers), "asked": 0, "merged": False}))
+    rc, out = f.sh("rm -rf .git/origin.git && git init -q --bare .git/origin.git && git remote add origin .git/origin.git && "
+                   "git checkout -q -b factory/gh && printf 'x = 1\\n' > widget.py && git add widget.py && "
+                   "git commit -q -m work && git checkout -q main && git push -q origin main factory/gh && "
+                   "mkdir -p .factory/validated && git rev-parse factory/gh > .factory/validated/gh-pr-7.sha")
+    ok(rc == 0, f"could not set up the PR:\n{out}")
+    rc, out = f.sh(f"PATH='{(f.root / 'fakebin').as_posix()}':$PATH bash factory/merge.sh gh:pr:7",
+                   env={"FACTORY_BACKEND": "github", "FACTORY_ACCOUNT": "bot", "FACTORY_MERGE_STATE_WAIT": "0"})
+    return rc, out, json.loads(f.read("fakebin/db.json"))
+
+
+@test("GitHub answers UNKNOWN until it has worked out the merge: ask again, and merge")
+def test_github_unknown_then_clean_merges(f: Factory):
+    rc, out, db = github_merge(f, "UNKNOWN UNKNOWN", "MERGEABLE null", "MERGEABLE CLEAN")
+    ok(rc == 0 and db["merged"], f"rc={rc}, merged={db['merged']}\n{out[-900:]}")
+
+
+@test("GitHub still says UNKNOWN: no merge, and the PR is not a failure")
+def test_github_unknown_leaves_the_pr_passed(f: Factory):
+    rc, out, db = github_merge(f, "MERGEABLE UNKNOWN")
+    ok(rc == 6 and not db["merged"], f"rc={rc}, merged={db['merged']}\n{out[-900:]}")
+    ok(db["pr"] == ["factory:approved"], f"the PR was moved: {db['pr']}")
+    ok(1 < db["asked"] < 20, f"asked {db['asked']} time(s)")
+
+
+@test("GitHub says BEHIND: back to validation, not to a person")
+def test_github_behind_is_requeued(f: Factory):
+    rc, out, db = github_merge(f, "MERGEABLE BEHIND")
+    ok(rc == 5 and not db["merged"] and db["pr"] == ["factory:needs-review"], f"rc={rc} {db}\n{out[-900:]}")
+
+
+@test("GitHub says there is a conflict, or protection blocks it: a person has to look")
+def test_github_conflict_is_refused(f: Factory):
+    rc, out, db = github_merge(f, "CONFLICTING DIRTY")
+    ok(rc == 1 and not db["merged"], f"rc={rc} {db}\n{out[-900:]}")
+
+
+@test("a merge that GitHub cannot decide yet is not parked, and does not stop the queue")
+def test_undecided_merge_is_retried_not_parked(f: Factory):
+    pr = ".factory/prs/0001-widget.md"
+    f.write("factory/merge.sh", "exit 6\n")
+    rc, out = gate(f, GOOD_LOG, '{"verdict":"approve"}')
+    ok(rc == 0 and f.state_of(pr) == "passed", f"the gate: rc={rc} state={f.state_of(pr)}\n{out[-900:]}")
+    f.issue("0002-gadget", state="accepted")
+    f.clear_signals()
+    rc, out = f.tick()
+    ok(rc == 0 and f.state_of(pr) == "passed", f"the tick: rc={rc} state={f.state_of(pr)}\n{out[-900:]}")
+    ok(not f.notifications(), "a person was told about a PR that only has to wait")
+    has(out, "DISPATCH implement-issue issues/0002-gadget.md", "the queue stopped behind it")
 
 
 @test("a PR waiting for a person at level 2 must not stop the queue behind it")

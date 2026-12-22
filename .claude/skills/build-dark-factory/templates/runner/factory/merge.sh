@@ -9,7 +9,8 @@
 # base are checked either way. No script in factory/ passes it, and none may.
 #
 # Exit codes: 0 merged; 1 refused, a person has to look; 5 refused and put back to `open`,
-# because the branch or its base moved and it has to be validated again.
+# because the branch or its base moved and it has to be validated again; 6 not decided yet,
+# because GitHub is still working out whether it can merge. Nothing changed, so ask again later.
 #
 # This script re-checks the structural gates ITSELF before touching a branch. It does not
 # trust that factory/gate.sh already did, and it does not trust the verdict file at all.
@@ -151,15 +152,35 @@ if [ "$GH" -eq 1 ]; then
   # GitHub's own view of the PR, re-read here rather than taken from the labels. A label
   # says what the factory believes; `state` and `mergeable` say what GitHub will actually
   # do, and a PR closed or made conflicting since validation must not be squashed anyway.
-  PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus)"
-  PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
-  PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['mergeable'])" "$PR_JSON")"
+  #
+  # GitHub works out both merge answers only after somebody asks, and says UNKNOWN until it
+  # is done. That is the normal first answer right after main moved, so ask a few times.
+  TRIES=5
+  while :; do
+    PR_JSON="$(gh pr view "$PR_NUM" --json state,mergeable,isDraft,baseRefName,mergeStateStatus)"
+    PR_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['state'])" "$PR_JSON")"
+    PR_MERGEABLE="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('mergeable') or 'UNKNOWN')" "$PR_JSON")"
+    PR_MERGE_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('mergeStateStatus') or 'UNKNOWN')" "$PR_JSON")"
+    TRIES=$((TRIES - 1))
+    case "$PR_STATE $PR_MERGEABLE $PR_MERGE_STATE" in
+      "OPEN "*UNKNOWN*) [ "$TRIES" -gt 0 ] || break; sleep "${FACTORY_MERGE_STATE_WAIT:-3}" ;;
+      *) break ;;
+    esac
+  done
   PR_DRAFT="$(python -c "import json,sys;print(json.loads(sys.argv[1])['isDraft'])" "$PR_JSON")"
   PR_BASE="$(python -c "import json,sys;print(json.loads(sys.argv[1])['baseRefName'])" "$PR_JSON")"
 
   [ "$PR_STATE" = "OPEN" ]      || { echo "MERGE_REFUSED: PR #$PR_NUM is $PR_STATE"; exit 1; }
   [ "$PR_DRAFT" = "False" ]     || { echo "MERGE_REFUSED: PR #$PR_NUM is a draft"; exit 1; }
   [ "$PR_BASE" = "main" ]       || { echo "MERGE_REFUSED: PR #$PR_NUM targets '$PR_BASE', not main"; exit 1; }
+  case "$PR_MERGEABLE $PR_MERGE_STATE" in
+    # "Not worked out yet" is not "fine", so no merge. It is not a refusal either: parking
+    # the PR here handed a person a PR with nothing wrong with it.
+    "UNKNOWN "*|"MERGEABLE UNKNOWN")
+      echo "MERGE_WAITING: GitHub has not worked out yet whether PR #$PR_NUM can merge"
+      echo "  (mergeable=$PR_MERGEABLE mergeStateStatus=$PR_MERGE_STATE). Nothing was changed; run this again later."
+      exit 6 ;;
+  esac
   [ "$PR_MERGEABLE" = "MERGEABLE" ] \
     || { echo "MERGE_REFUSED: GitHub reports mergeable=$PR_MERGEABLE"; exit 1; }
 
@@ -173,7 +194,6 @@ if [ "$GH" -eq 1 ]; then
   #
   # Named here instead, with the remedy, because the remedy is a REPO SETTING and no
   # amount of re-running or re-validating will change it.
-  PR_MERGE_STATE="$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('mergeStateStatus',''))" "$PR_JSON")"
   case "$PR_MERGE_STATE" in
     BLOCKED)
       echo "MERGE_REFUSED: GitHub reports mergeStateStatus=BLOCKED on PR #$PR_NUM."
@@ -187,17 +207,10 @@ if [ "$GH" -eq 1 ]; then
     BEHIND)
       echo "MERGE_REFUSED: PR #$PR_NUM is BEHIND main - protection requires branches to be"
       echo "  up to date before merging. validate-pr rebases before it validates, so this"
-      echo "  means main moved again since the verdict. It will clear on the next lap."
-      exit 1 ;;
+      echo "  means main moved again since the verdict."
+      requeue ;;
     DIRTY)
       echo "MERGE_REFUSED: PR #$PR_NUM is DIRTY - GitHub sees a conflict with main."
-      exit 1 ;;
-    UNKNOWN|"")
-      # GitHub computes this asynchronously; empty or UNKNOWN means "not worked out yet",
-      # which is not the same as "fine". Refuse and let the next tick ask again.
-      echo "MERGE_REFUSED: GitHub has not computed a merge state for PR #$PR_NUM yet"
-      echo "  (mergeStateStatus='$PR_MERGE_STATE'). Not merging on an unknown. The next"
-      echo "  dispatch will ask again."
       exit 1 ;;
   esac
 
