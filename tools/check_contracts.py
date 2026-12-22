@@ -276,12 +276,14 @@ def check_skill_refs(skills: dict, rep: Report) -> None:
         where = f".claude/skills/{name}/SKILL.md"
         for m in pat.finditer(s["text"]):
             ref = m.group(1).rstrip("-")
+            if m.group(1).endswith("-"):   # `piv-*`, `build-<name>`: a family, not a name
+                continue
             if ref in names:
                 continue
             # tolerate our own file names and known non-skill words
             if ref in {"skills-create", "second-brain"} or ref.startswith(("agent-browser", "ast-grep")):
                 continue
-            if ref in NON_SKILL_WORDS or any(ref.startswith(w) for w in NON_SKILL_WORDS):
+            if ref in NON_SKILL_WORDS:
                 continue
             rep.fail("skill-refs", where, f"references unknown skill '{ref}'")
 
@@ -294,6 +296,8 @@ NON_SKILL_WORDS = {
     "plan-vs", "piv-shaped", "prime-dependent", "skills-", "system-", "rules-", "plan-and",
     "prime-codebase.md", "build-time", "build-only", "setup-", "ast-", "drive-", "agent-browser",
     "agent-side", "plan-create", "build-implement", "plan-implement", "build-validate",
+    "build-dependency", "agent-framework",
+    "skills-grill-me",  # part of a URL to another repository's skill
     "hooks-reenabled",  # a finding ID that agent-config-audit's script emits, not a skill
 }
 
