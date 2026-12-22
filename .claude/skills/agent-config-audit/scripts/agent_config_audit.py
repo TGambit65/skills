@@ -471,6 +471,8 @@ class Scanner:
     def __init__(self, show: bool):
         self.show = show
         self.script_flags: dict[Path, list] = {}   # a script many entries point at is read once
+        self.listed: set = set()                   # folders and files behind `commands`, `agents` or `skills` already listed
+        self.named: dict[tuple, set] = {}          # (file a manifest names, key) -> the plugin folders it was read for
         self.named_docs: dict[Path, Path] = {}     # Markdown file a plugin manifest names -> the plugin's folder
 
     def item(self, cat, path, value, flags, key=""):
@@ -643,6 +645,8 @@ class Scanner:
 
     def add_docs(self, p: Path, key: str, plugin: Path) -> bool:
         """Remember the Markdown files behind one `commands`, `agents` or `skills` path, for scan_root to read."""
+        if (p, key) in self.listed:   # a manifest can name one path thousands of times
+            return True
         if p.is_file():
             found = [p]
         elif not p.is_dir():
@@ -650,7 +654,12 @@ class Scanner:
         elif key == "skills":   # a folder of skills, or one skill
             found = [f for pat in ("*.md", "*/*.md") for f in p.glob(pat) if f.name.lower() == "skill.md"]
         else:
-            found = [f for f in p.rglob("*") if f.suffix.lower() == ".md"]
+            found = []
+            for here, dirnames, filenames in os.walk(p):
+                self.listed.add((Path(here), key))
+                dirnames[:] = [d for d in dirnames if (Path(here, d), key) not in self.listed]
+                found += [Path(here, f) for f in filenames if f.lower().endswith(".md")]
+        self.listed.add((p, key))
         for f in found:
             self.named_docs.setdefault(f, plugin)
         return True
@@ -677,9 +686,8 @@ class Scanner:
             if not ok:
                 yield self.unreadable(here, v)
 
-    def unreadable(self, path, value) -> dict:
-        return self.item("unreadable", path, value, [{"id": "unreadable", "reason":
-                         "names a file that could not be read or lies outside the scanned folder; read it by hand"}])
+    def unreadable(self, path, value, why="names a file that could not be read or lies outside the scanned folder") -> dict:
+        return self.item("unreadable", path, value, [{"id": "unreadable", "reason": why + "; read it by hand"}])
 
     def named_files(self, path, key, value, base: Path, root: Path):
         """A manifest may name its hooks, MCP, LSP and monitor files instead of holding them."""
@@ -691,6 +699,13 @@ class Scanner:
             try:
                 p = (base / v.replace("${CLAUDE_PLUGIN_ROOT}/", "")).resolve()
                 p.relative_to(root.resolve())
+                plugins = self.named.setdefault((p, key), set())
+                if base in plugins:
+                    continue   # named again by the same plugin
+                if len(plugins) >= 20:
+                    yield self.unreadable(here, v, "names a file that more than 20 plugins share, so it was not checked for this one")
+                    continue
+                plugins.add(base)
                 data = parse(p, read_text(p) or "")
             except (ValueError, OSError, RecursionError):
                 yield self.unreadable(here, v)
