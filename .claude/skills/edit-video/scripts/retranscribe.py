@@ -3,6 +3,7 @@ a word-diff line, or a clipped word.
 
 Usage: uv run --project $S python retranscribe.py <file | ws segment-or-clip-key> <start> <end> [--no-prompt] [--pad 1]
                                                    [--model large-v3]
+--model NAME: a faster-whisper model; in a full-mode workspace, an OpenRouter transcription model id.
   <file>          any audio or video file (a raw clip, the cut, an export); times are seconds in that file
   <ws> <key>      a workspace and a clip key (c03) or segment key (c03_s01): times are seconds in that clip's source.
                   A workspace and "cut:<tag>" (cut:v1) reads cut/clean_<tag>.mp4, times on the output timeline.
@@ -56,8 +57,10 @@ def main():
         # pad with silence first, then the window, 16 kHz mono: what transcribe.py feeds the model
         run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", "-i", src, "-vn", "-ac", "1", "-ar", "16000",
              "-af", f"adelay={int(pad * 1000)}:all=1", tmp])
-        m = asr_model(ws_cfg, pos[0]) if ws_cfg else whisper_model(arg("--model", "large-v3"))
-        segs, _ = m.transcribe(tmp, language="en", word_timestamps=True, vad_filter=False, beam_size=5,
+        name = arg("--model", "")
+        if ws_cfg and name: ws_cfg["openrouter"] = {**(ws_cfg.get("openrouter") or {}), "transcribe": name}
+        m = asr_model(ws_cfg, pos[0], name or "large-v3") if ws_cfg else whisper_model(name or "large-v3")
+        segs, _ = m.transcribe(tmp, language=(ws_cfg or {}).get("language", "en"), word_timestamps=True, vad_filter=False, beam_size=5,
                                condition_on_previous_text=False, initial_prompt=None if "--no-prompt" in sys.argv else PROMPT)
         words = [(w.word.strip(), w.start - pad + t0, w.end - pad + t0, w.probability) for s in segs for w in (s.words or [])]
     finally:

@@ -13,7 +13,7 @@ Grouping: split at punctuation, pauses > 0.25 s and segment joins; balance each 
 import json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import canvas, load, save, ws
+from common import canvas, load, plain, save, ws
 
 def balanced(idx, words, target, hard, nobreak=frozenset()):
     """Split a clause into near-equal phrases. nobreak: word indices that must stay with the word after them.
@@ -54,7 +54,7 @@ def main():
         if (i == 0 or words[i - 1]["w"][-1:] in ".?!" or words[i - 1]["seg"] != w["seg"]) and w["w"][:1].isalpha():
             w["w"] = w["w"][0].upper() + w["w"][1:]
     # caption_fixes: match on words (punctuation-insensitive), replace the span, spread its time over the new words
-    key = lambda s: re.sub(r"[^a-z0-9']", "", s.lower())
+    key = plain
     fx = load(d, "caption_fixes.json", default={}) or {}; keep = fx.pop("_keep", [])
     unmatched = []
     for a, b in fx.items():

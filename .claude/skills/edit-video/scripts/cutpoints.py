@@ -15,12 +15,12 @@ Tail : (1) voiced end: walk forward from the last word through low-band (voicing
 Writes <ws>/cuts.json and prints one line per segment. Apply manual decisions in <ws>/overrides.json:
   {"drop": ["c03_s02"], "in": {"c04_s01": 1.20}, "out": {...}, "video_out": {"c02_s01": 11.19}}
 """
-import os, re, subprocess, sys
+import os, subprocess, sys
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import HOP, asr_model, bands, envelope, load, p, read_wav, save, wav, ws
+from common import HOP, asr_model, bands, envelope, load, p, plain, read_wav, save, wav, ws
 
 PRE = 0.10        # lead-in before the first sound: enough that the first consonant is not clipped
 HEAD_CAP = 0.25   # never start more than this before Whisper's first word (drops inhales)
@@ -32,7 +32,7 @@ SIL_PAD = 0.20    # natural silence kept after the last word (target join pause 
 MIN_TAIL = 0.06   # always keep at least this after the robust end (word decay)
 JOIN_MAX = 0.25   # pause budget per join (tail pad + next head lead-in); above ~0.4 s heard reads as dead air
 
-norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+norm = lambda s: plain(s, keep="")
 PHANTOM = {"thankyou", "thanks", "thanksforwatching", "thankyouforwatching", "thankyouverymuch", "bye", "you"}
 
 def segments_for(cfg, words, max_pause, split_clips):

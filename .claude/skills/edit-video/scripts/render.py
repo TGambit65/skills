@@ -19,8 +19,9 @@ import glob, os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import ws
 
-HF = "hyperframes@" + os.environ["HYPERFRAMES_VERSION"] if os.environ.get("HYPERFRAMES_VERSION") else "hyperframes"
-# Pin the renderer for a project in progress: a release published mid-project can 404 (ETARGET) or render differently.
+# Always one exact version. `npx -y hyperframes` would download and run whatever was published last, several times a day.
+# HYPERFRAMES_VERSION overrides it; raise the default here after a test render.
+HF = "hyperframes@" + (os.environ.get("HYPERFRAMES_VERSION") or "0.10.46")
 
 NPX = shutil.which("npx") or "npx"          # npx.cmd on Windows, which needs its full name without a shell
 

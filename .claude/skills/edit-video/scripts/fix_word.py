@@ -1,8 +1,9 @@
 """Fix a misspoken word or line in the speaker's own cloned voice, without re-recording. Full pipeline (OpenRouter).
-Only with the speaker's consent: it sends a clip of their voice to the voice provider.
+Only with the speaker's consent: it sends a clip of their voice to the voice provider. Refuses unless full mode is on
+(openrouter.py <ws> enable) or --allow-upload is passed for this one run.
 
 Usage: python fix_word.py <ws> <clip> <start> <end> "<corrected words for that stretch>" [--candidates 3 | --use <gen.mp3>]
-                          [--model <id>] [--tries 3] [--ref-secs 25]
+                          [--model <id>] [--tries 3] [--ref-secs 25] [--allow-upload]
 
 - <start> <end>: clip seconds around the words to replace. Both edges snap to the quietest moment within 0.3 s, so
   the span is bounded by pauses (a swap inside connected speech sounds choppy). Give the corrected text for the WHOLE
@@ -22,7 +23,7 @@ import difflib, json, os, re, subprocess, sys, tempfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-from common import asr_model, envelope, load, read_wav, save, wav, ws, HOP
+from common import asr_model, envelope, load, plain, read_wav, save, wav, ws, HOP
 import openrouter
 
 SR = 48000
@@ -48,7 +49,7 @@ _TENS = {w: 10 * i for i, w in enumerate("_ _ twenty thirty forty fifty sixty se
 def norm(t):
     """Words to compare, with numbers in one form: transcription writes "75%" one time and "seventy-five percent" the
     next, and a correct fix must not fail on that."""
-    ws_ = [w for w in re.sub(r"[^a-z0-9' ]", " ", t.lower().replace("%", " percent")).split() if w]
+    ws_ = "".join(c if plain(c) else " " for c in t.lower().replace("%", " percent")).split()
     out, i = [], 0
     while i < len(ws_):
         w = ws_[i]
@@ -106,7 +107,7 @@ def speech_rms(x):
 def main():
     a = sys.argv
     if len(a) < 6 or a[1] in ("-h", "--help"): sys.exit(__doc__)
-    d, cfg = ws(); key, s0, s1, new_text = a[2], float(a[3]), float(a[4]), a[5]
+    d, cfg = ws(); openrouter.may_upload(cfg, "a recording of the speaker's voice"); key, s0, s1, new_text = a[2], float(a[3]), float(a[4]), a[5]
     model = a[a.index("--model") + 1] if "--model" in a else openrouter.settings(cfg)["voice"]
     tries = int(a[a.index("--tries") + 1]) if "--tries" in a else 3
     ref_secs = float(a[a.index("--ref-secs") + 1]) if "--ref-secs" in a else 25.0

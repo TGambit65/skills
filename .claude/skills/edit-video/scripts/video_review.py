@@ -1,7 +1,7 @@
 """A video model watches the finished video (picture and sound) and returns timestamped notes, like an editor's.
-Full pipeline only (OpenRouter). Run it on the exported file, after the skill's own gates pass.
+Full pipeline only (OpenRouter): refuses unless full mode is on or --allow-upload is passed. Run it on the exported file, after the skill's own gates pass.
 
-Usage: python video_review.py <ws> <video> [--model <id>] [--from <s> --to <s>] [--notes "<what this video is>"] [--tag <tag>]
+Usage: python video_review.py <ws> <video> [--model <id>] [--from <s> --to <s>] [--notes "<what this video is>"] [--tag <tag>] [--allow-upload]
 
 - The video is sent as a small proxy (854x480, 10 fps, mono audio) so a 20-minute export fits one request; the
   model watches at about 1 frame a second anyway.
@@ -76,7 +76,7 @@ def joins(d, video, tag):
 def main():
     a = sys.argv
     if len(a) < 3 or a[1] in ("-h", "--help"): sys.exit(__doc__)
-    d, cfg = ws(); video = os.path.abspath(a[2])
+    d, cfg = ws(); openrouter.may_upload(cfg, "the video, with its sound"); video = os.path.abspath(a[2])
     model = a[a.index("--model") + 1] if "--model" in a else openrouter.settings(cfg)["review"]
     t0 = float(a[a.index("--from") + 1]) if "--from" in a else 0.0
     t1 = float(a[a.index("--to") + 1]) if "--to" in a else None

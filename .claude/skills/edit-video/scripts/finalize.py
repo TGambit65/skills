@@ -5,7 +5,7 @@ Usage: python finalize.py <ws> <name> <deliverable-name> [--tag v1] [--dest <fol
 - Never overwrites: writes <dest>/<deliverable-name>_vN.mp4 with N = next free number (default dest = <source>/final).
 - Loudness: two-pass loudnorm to -14 LUFS (web/social), then alimiter with latency=1 (the limiter otherwise delays
   audio by its 5 ms lookahead) so true peak lands near -2 dBTP after AAC encoding.
-- Verifies audio sync against the clean cut by cross-correlation at four points (must be +0.0 ms) and durations. A point past the end or in silence is skipped; INCONCLUSIVE means none could be measured.
+- Verifies audio sync against the clean cut by cross-correlation at four points (must be +0.0 ms) and durations. A point past the end or in silence is skipped; INCONCLUSIVE means none could be measured. CHECK exits 1.
 - Writes the matching .srt next to the video.
 """
 import json, os, subprocess, sys
@@ -13,7 +13,7 @@ import json, os, subprocess, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import load, read_wav, run, ws
+from common import load, read_wav, run, srt, ws
 
 def lufs(path):
     m = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af", "loudnorm=print_format=json", "-f", "null", "-"], capture_output=True, text=True).stderr
@@ -82,10 +82,10 @@ def main():
     except BaseException: os.remove(out); raise
     j2 = lufs(out); lags, da, db_ = lag_ms(out, os.path.join(d, "cut", f"clean_{tag}.mp4"), d)
     cap = load(d, "cut", f"captions_{tag}.json")
-    ts = lambda t: "%02d:%02d:%02d,%03d" % (int(t // 3600), int(t % 3600 // 60), int(t % 60), int(round((t % 1) * 1000)) % 1000)
-    if cap: open(out[:-4] + ".srt", "w", encoding="utf-8").write("\n".join(f"{i + 1}\n{ts(g['s'])} --> {ts(g['e'])}\n{g['text']}\n" for i, g in enumerate(cap["groups"])))
+    if cap: open(out[:-4] + ".srt", "w", encoding="utf-8").write(srt(cap["groups"]))
     state = "CHECK" if any(abs(x) >= 0.5 for x in lags) or abs(da - db_ - hold) >= 0.05 else "OK" if lags else "INCONCLUSIVE"
     print(f"{out}\n  loudness {j2['input_i']} LUFS, true peak {j2['input_tp']} dBTP\n  sync {lags} ms, duration {da:.3f}s vs clean {db_:.3f}s  {state}")
+    if state == "CHECK": sys.exit("sync or duration is off: the file above is kept to look at, but do not deliver it")
 
 if __name__ == "__main__":
     main()

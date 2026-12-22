@@ -261,7 +261,7 @@ def render(d, cfg):
         fp = "cut/_card_font.ttf" if font else ""
         alpha = f"if(lt(t,{t0 + 0.25:.3f}),(t-{t0:.3f})/0.25,if(gt(t,{t1 - 0.2:.3f}),({t1:.3f}-t)/0.2,1))"
         size = int(cfg["h"] * 0.030)   # 32 px at 1080p: 38 px ran 1,320 px wide and nearly met the bubble
-        f.append(f"[vcard]drawtext=fontfile={fp}:textfile=cut/_card.txt:fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.85:"
+        f.append(f"[vcard]drawtext=fontfile={fp}:textfile=cut/_card.txt:expansion=none:fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.85:"
                  f"boxborderw={int(size * 0.55)}:x=(w-text_w)/2:y=h-text_h-{int(cfg['h'] * 0.075)}:alpha='{alpha}':"
                  f"enable='between(t,{t0:.3f},{t1:.3f})'[vout]")
         print(f"  card '{card['text']}' {t0:.2f} -> {t1:.2f} ({t1 - t0:.1f}s, ends as the {card['before']} wipe starts)")
@@ -302,7 +302,7 @@ def render(d, cfg):
 
 def main():
     d = os.path.abspath(sys.argv[1]); cmd = sys.argv[2] if len(sys.argv) > 2 else "detect"
-    cfg = json.load(open(os.path.join(d, "config.json")))
+    cfg = json.load(open(os.path.join(d, "config.json"), encoding="utf-8"))
     {"detect": detect, "room": room, "render": render}[cmd](d, cfg)
 
 if __name__ == "__main__":

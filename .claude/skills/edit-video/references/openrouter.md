@@ -16,7 +16,8 @@ when the user asks for it (SKILL.md, Basic or full).
 ## Setup
 
 - A key from https://openrouter.ai/settings/keys in `OPENROUTER_API_KEY`, or one line `OPENROUTER_API_KEY=...` in
-  `scripts/.env` (git-ignored).
+  `~/.config/edit-video/.env` (`%APPDATA%\edit-video\.env` on Windows). Not in the skill folder, which an update
+  replaces; a key already in `scripts/.env` still works.
 - `openrouter.py <ws> enable` turns full on for that workspace and prints the model for each step. Swap any of them
   with `--transcribe`, `--review`, `--voice` or `--images a,b,c`; `openrouter.py models image|video|speech|transcription`
   lists the current catalog. `disable` goes back to basic.
@@ -29,6 +30,10 @@ when the user asks for it (SKILL.md, Basic or full).
 | Video review | a 480p, 10 fps proxy of the export, with its audio |
 | Thumbnail concepts | the brief and one frame of the speaker (the face reference) |
 | Fixing a word | about 8 s of the speaker's voice around the line, and the new words |
+
+`fix_word.py`, `video_review.py` and `thumbnails.py` refuse in basic mode, key or no key. `--allow-upload` lets one run
+through after the user has agreed to it. A paid request that times out is not sent again by itself: it may have been
+charged.
 
 Unpublished footage and a voice sample are the user's to send. A voice fix needs the speaker's consent every time.
 

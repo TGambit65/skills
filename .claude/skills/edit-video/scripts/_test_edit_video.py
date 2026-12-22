@@ -37,7 +37,7 @@ def check(label: str, got, want) -> None:
 
 # ---- 1. captions.balanced ------------------------------------------------------------------------------
 # captions.py imports common (numpy, soundfile) only for main(); balanced() needs none of it.
-sys.modules.setdefault("common", types.SimpleNamespace(canvas=None, load=None, save=None, ws=None))
+sys.modules.setdefault("common", types.SimpleNamespace(canvas=None, load=None, plain=None, save=None, ws=None))
 sys.path.insert(0, str(HERE))
 from captions import balanced  # noqa: E402
 
@@ -112,6 +112,7 @@ def ws():
 def load(*a, **k): return None
 def read_wav(*a, **k): raise SystemExit("stub")
 def run(cmd, **k): raise SystemExit("stub")
+def srt(*a, **k): return ""
 '''
 
 

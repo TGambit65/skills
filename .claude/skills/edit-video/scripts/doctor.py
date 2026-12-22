@@ -99,18 +99,19 @@ def main():
         row("INFO", "node", "not found: captions burned by HyperFrames and B-roll unavailable (the clean cut and .srt still work)",
             "install Node 18+ (it brings npx)")
     row("OK" if npx else "INFO", "npx", npx or "not found")
-    pin = os.environ.get("HYPERFRAMES_VERSION")
-    row("OK" if pin else "INFO", "HYPERFRAMES_VERSION", pin or "unset: render.py runs the latest release",
-        "" if pin else "set it per project so a new release cannot change a render mid-edit")
+    HF = "hyperframes"
+    try: from render import HF
+    except Exception: pass                      # numpy is missing, which has its own row above
+    row("OK", "HyperFrames", f"{HF} ({'from HYPERFRAMES_VERSION' if os.environ.get('HYPERFRAMES_VERSION') else 'the version this skill pins'})")
     if "--hyperframes" in sys.argv and npx:
-        code, out = sh([npx, "-y", f"hyperframes@{pin}" if pin else "hyperframes", "--version"], timeout=300)
+        code, out = sh([npx, "-y", HF, "--version"], timeout=300)
         row("OK" if code == 0 else "WARN", "hyperframes", out.strip().splitlines()[-1][:70] if out.strip() else "no output")
     row("OK" if shutil.which("uv") else "WARN", "uv", shutil.which("uv") or "not found", "" if shutil.which("uv") else "https://docs.astral.sh/uv/")
     try:                                       # the full pipeline only; basic needs no key
         import openrouter; openrouter.api_key(); key = True
     except (SystemExit, Exception): key = False
     row("OK" if key else "INFO", "OpenRouter key", "found (full pipeline available)" if key else
-        "not set: basic only (everything local); the full pipeline needs it", "OPENROUTER_API_KEY in the environment or scripts/.env")
+        "not set: basic only (everything local); the full pipeline needs it", "OPENROUTER_API_KEY in the environment or ~/.config/edit-video/.env")
 
     w = max(len(r[1]) for r in ROWS)
     for state, name, detail, fix in ROWS:

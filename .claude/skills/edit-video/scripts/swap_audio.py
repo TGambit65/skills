@@ -17,7 +17,7 @@ FADE_IN, FADE_OUT = 0.008, 0.015   # assemble.py
 def main():
     d, cfg = ws(); final, tag, cuts_path, out = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
     if os.path.exists(out): sys.exit(f"{out} exists; never overwrite an export")
-    tl = load(d, "cut", f"timeline_{tag}.json"); src = {s["key"]: s["path"] for s in json.load(open(cuts_path))["segments"]}
+    tl = load(d, "cut", f"timeline_{tag}.json"); src = {s["key"]: s["path"] for s in json.load(open(cuts_path, encoding="utf-8"))["segments"]}
     paths = []; fa = []
     for s in tl:
         p = src[s["key"]]

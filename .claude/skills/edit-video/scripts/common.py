@@ -3,7 +3,7 @@
 Every script takes the workspace dir (the `_edit/` folder init_workspace.py created) as its first argument.
 config.json in the workspace is the single source of truth for format (W, H, fps) and the source clips.
 """
-import json, os, site, subprocess, sys
+import json, os, site, subprocess, sys, unicodedata
 
 import numpy as np
 
@@ -161,11 +161,31 @@ def run(cmd, **kw):
     if r.returncode != 0: raise RuntimeError(f"{cmd[0]} failed: {r.stderr[-1500:]}")
     return r
 
+def plain(text, keep="'"):
+    """A word reduced to what is compared: lower case, letters and digits of any script, plus `keep`."""
+    return "".join(c for c in text.lower() if c in keep or unicodedata.category(c)[0] in "LNM")
+
+def srt(groups):
+    """Caption groups [{s, e, text}] as an .srt file's text. Milliseconds are rounded once, over the whole time:
+    rounding them apart from the seconds put 1.9996 s at 00:00:01,000."""
+    def ts(t):
+        ms = round(t * 1000)
+        return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+    return "\n".join(f"{i + 1}\n{ts(g['s'])} --> {ts(g['e'])}\n{g['text']}\n" for i, g in enumerate(groups))
+
+def rotation(stream):
+    """Degrees a player turns the picture by: phones record sideways and say so in metadata. ffmpeg turns it too."""
+    side = [s["rotation"] for s in stream.get("side_data_list", []) if "rotation" in s]
+    return round(float(side[0] if side else (stream.get("tags") or {}).get("rotate", 0))) % 360
+
 def probe(path):
-    r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "json", path])
+    """Size as SEEN (after the rotation in the metadata), fps, duration, and whether there is sound."""
+    r = run(["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,width,height,r_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", path])
     j = json.loads(r.stdout); v = next(s for s in j["streams"] if s["codec_type"] == "video")
-    num, den = v["r_frame_rate"].split("/")
-    return {"w": int(v["width"]), "h": int(v["height"]), "fps": round(int(num) / int(den)), "dur": float(j["format"]["duration"]),
+    num, den = v["r_frame_rate"].split("/"); w, h = int(v["width"]), int(v["height"])
+    if rotation(v) in (90, 270): w, h = h, w
+    return {"w": w, "h": h, "fps": round(int(num) / int(den)), "dur": float(j["format"]["duration"]),
             "audio": any(s["codec_type"] == "audio" for s in j["streams"])}
 
 def wav(src, out, sr=48000):

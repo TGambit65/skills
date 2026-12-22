@@ -9,11 +9,13 @@ Usage: python openrouter.py <ws> enable [--transcribe <model>] [--review <model>
        python openrouter.py <ws> costs          # what every call cost, by step, and the total
        python openrouter.py models <kind>       # image | video | speech | transcription: the current catalog
 
-The key: OPENROUTER_API_KEY in the environment, or a line OPENROUTER_API_KEY=... in scripts/.env (git-ignored).
+The key: OPENROUTER_API_KEY in the environment, or a line OPENROUTER_API_KEY=... in ~/.config/edit-video/.env
+(%APPDATA%\\edit-video\\.env on Windows). Not in the skill folder: updating the skill replaces that. A key already in
+scripts/.env still works.
 Every call appends {step, model, cost} to <ws>/costs.jsonl; text to speech returns audio only, so its cost is read
 back from the generation endpoint.
 """
-import base64, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, http.client, json, os, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = "https://openrouter.ai/api/v1"
@@ -26,13 +28,34 @@ DEFAULTS = {
 }
 
 
-def api_key():
+def key_file():
+    """Where the key lives when it is not in the environment: the user's own config folder."""
+    base = os.environ.get("APPDATA") if os.name == "nt" else os.environ.get("XDG_CONFIG_HOME")
+    return os.path.join(base or os.path.join(os.path.expanduser("~"), ".config"), "edit-video", ".env")
+
+
+def find_key():
+    """The key, or None. scripts/.env is the old place."""
     k = os.environ.get("OPENROUTER_API_KEY")
-    if not k and os.path.exists(os.path.join(HERE, ".env")):
-        for line in open(os.path.join(HERE, ".env"), encoding="utf-8"):
+    for f in (key_file(), os.path.join(HERE, ".env")):
+        if k or not os.path.exists(f): continue
+        for line in open(f, encoding="utf-8"):
             if line.strip().startswith("OPENROUTER_API_KEY="): k = line.split("=", 1)[1].strip().strip('"').strip("'")
-    if not k: sys.exit("OPENROUTER_API_KEY not set (environment, or scripts/.env). Get one at https://openrouter.ai/settings/keys")
     return k
+
+
+def api_key():
+    k = find_key()
+    if not k: sys.exit(f"OPENROUTER_API_KEY not set (environment, or {key_file()}). Get one at https://openrouter.ai/settings/keys")
+    return k
+
+
+def may_upload(cfg, what):
+    """Stop unless the user chose to send material out: full mode for this workspace, or --allow-upload on this run.
+    A key on the machine is not that choice."""
+    if full(cfg) or "--allow-upload" in sys.argv: return
+    sys.exit(f"Not sent: this would upload {what}, and this workspace is in basic mode, where nothing leaves the machine.\n"
+             "Ask the user. If they agree, run `openrouter.py <ws> enable`, or pass --allow-upload for this run only.")
 
 
 def settings(cfg):
@@ -44,7 +67,15 @@ def full(cfg):
     return bool((cfg.get("openrouter") or {}).get("full"))
 
 
+def _never_sent(e):
+    """True when the connection was never made, so the provider cannot have done, or charged for, the work."""
+    why = getattr(e, "reason", e)
+    return isinstance(why, (ConnectionRefusedError, socket.gaierror))
+
+
 def _req(method, path, body=None, timeout=300, raw=False):
+    """One API request. A read is retried after any passing error. A paid POST only when it certainly did not run: a
+    timeout or a dropped connection may come after the work was done and charged."""
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(BASE + path, data=data, method=method,
                                headers={"Authorization": f"Bearer {api_key()}", "Content-Type": "application/json",
@@ -56,11 +87,12 @@ def _req(method, path, body=None, timeout=300, raw=False):
                 return (b, dict(resp.headers)) if raw else json.loads(b)
         except urllib.error.HTTPError as e:
             msg = e.read().decode("utf-8", "replace")[:600]
-            if e.code in (429, 502, 503) and attempt < 2: time.sleep(5 * (attempt + 1)); continue
+            if (e.code in (429, 503) or method == "GET" and e.code == 502) and attempt < 2: time.sleep(5 * (attempt + 1)); continue
             raise RuntimeError(f"OpenRouter {path} HTTP {e.code}: {msg}")
-        except urllib.error.URLError as e:
-            if attempt < 2: time.sleep(5); continue
-            raise RuntimeError(f"OpenRouter {path}: {e}")
+        except (OSError, http.client.HTTPException) as e:
+            if attempt < 2 and (method == "GET" or _never_sent(e)): time.sleep(5); continue
+            raise RuntimeError(f"OpenRouter {path}: {e}" + ("" if method == "GET" or _never_sent(e) else
+                               ". It may have run and been charged: check https://openrouter.ai/activity before trying again."))
 
 
 def log_cost(d, step, model, cost, note="", gen=None):
@@ -198,8 +230,7 @@ def main():
         print(f"mode {'full (OpenRouter)' if full(cfg) else 'basic (local, nothing leaves the machine)'}")
         for step in ("transcribe", "review", "voice"): print(f"  {step:10s} {s[step]}")
         print(f"  {'images':10s} {', '.join(s['images'])}")
-        k = os.environ.get("OPENROUTER_API_KEY") or os.path.exists(os.path.join(HERE, ".env"))
-        print(f"  key       {'found' if k else 'not set'}")
+        print(f"  key       {'found' if find_key() else 'not set'}")
     elif cmd == "costs":
         f = os.path.join(d, "costs.jsonl")
         rows = [json.loads(l) for l in open(f, encoding="utf-8")] if os.path.exists(f) else []

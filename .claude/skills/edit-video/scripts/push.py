@@ -103,7 +103,7 @@ def render_push(d, cfg, tag, dur, whoosh, peak, db, load):
         font = _font(card); import shutil
         if font: shutil.copy(font, os.path.join(d, "cut", "_card_font.ttf"))
         size = int(H * 0.030); alpha = f"if(lt(t,{t0 + 0.25:.3f}),(t-{t0:.3f})/0.25,if(gt(t,{t1 - 0.2:.3f}),({t1:.3f}-t)/0.2,1))"
-        f.append(f"[{cur}]drawtext={'fontfile=cut/_card_font.ttf:' if font else ''}textfile=cut/_card.txt:fontsize={size}:fontcolor=white:"
+        f.append(f"[{cur}]drawtext={'fontfile=cut/_card_font.ttf:' if font else ''}textfile=cut/_card.txt:expansion=none:fontsize={size}:fontcolor=white:"
                  f"box=1:boxcolor=black@0.85:boxborderw={int(size * 0.55)}:x=(w-text_w)/2:y=h-text_h-{int(H * 0.075)}:alpha='{alpha}':"
                  f"enable='between(t,{t0:.3f},{t1:.3f})'[vc]"); vout = "vc"
         print(f"  card '{card['text']}' {t0:.2f} -> {t1:.2f}, ends as the {card['before']} push starts")

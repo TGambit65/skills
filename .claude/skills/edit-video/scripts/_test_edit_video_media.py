@@ -8,9 +8,13 @@ Nothing is rendered with HyperFrames: a stand-in `npx` on PATH plays that part. 
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -141,6 +145,7 @@ if "render" in a:
     out_file = tmp / "render.mp4"
     code, out = script("render.py", ws, "page", "--out", out_file, "--chunk-secs", "3", env=env)
     check("render: chunked render of a workspace with $ and a quote in its name", (code, out_file.exists()), (0, True))
+    check("render: npx is asked for one exact version", bool(re.search(r"'hyperframes@\d+\.\d+\.\d+'", (tmp / "npx.log").read_text())), True)
     check("render: the path reached npx whole", str(proj) in (tmp / "npx.log").read_text().replace('\\\\', ''), True)
     check("render: audio comes from the page's own track", out_file.exists() and abs(tone(out_file) - tone(proj / "face.mp4")) < 60, True)
     code, out = script("render.py", ws, "page", "--out", out_file, "--chunk-secs", "3", env={**env, "NPX_FAIL": "1"})
@@ -167,6 +172,100 @@ if "render" in a:
           ["s1-face 01.mkv", "s1-face 02.mkv", "s1-screen 01.mkv", "s1-screen 02.mkv"])
     check("long_to_shorts: another short is untouched", left("s10"), ["s10-face 01.mkv", "s10-screen 01.mkv"])
 
+    # ---- size as seen: a phone records sideways and stores the turn as metadata
+    for turn, want in ((90, (180, 320)), (-90, (180, 320)), (180, (320, 180))):
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-display_rotation", str(turn), "-i", str(five), "-c", "copy", str(tmp / "turned.mp4")],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print("skipped: this ffmpeg has no -display_rotation")
+            break
+        info = common.probe(str(tmp / "turned.mp4"))
+        check(f"probe: a clip turned {turn} degrees", (info["w"], info["h"]), want)
+    check("probe: the older rotate tag", common.rotation({"tags": {"rotate": "270"}}), 270)
+    check("probe: no rotation", common.rotation({}), 0)
+
+    # ---- captions
+    check(".srt: a time just under a second", common.srt([{"s": 1.9996, "e": 3599.9999, "text": "a"}]),
+          "1\n00:00:02,000 --> 01:00:00,000\na\n")
+    check("words of any script are compared", [common.plain(w) for w in ("Привет,", "日本語。", "It's", "नमस्ते!")],
+          ["привет", "日本語", "it's", "नमस्ते"])
+    for name in ("transitions.py", "push.py", "screen_bubble.py"):
+        check(f"{name}: a % in the card text is text", "textfile=cut/_card.txt:expansion=none:" in (HERE / name).read_text(encoding="utf-8"), True)
+
+    # ---- export_final: a folder name is never read by a shell, and a cut that is out of step does not pass
+    odd = tmp / "x $(touch PWNED) ws"
+    clip(odd / "cut" / "transitions_v1.mp4", 6)
+    shutil.copy(odd / "cut" / "transitions_v1.mp4", odd / "cut" / "clean_v1.mp4")
+    (odd / "check").mkdir()
+    (odd / "config.json").write_text(json.dumps({"source": str(odd), "fps": 30, "w": 320, "h": 180, "clips": []}))
+    code, out = script("export_final.py", odd, "v1", tmp / "ef", "Out")
+    check("export_final: a workspace with $( ) in its name", (code, (tmp / "ef" / "Out_v1.mp4").exists()), (0, True))
+    late = odd / "hf" / "late" / "out" / "late_final_raw.mp4"
+    late.parent.mkdir(parents=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(odd / "cut" / "clean_v1.mp4"), "-af", "adelay=40:all=1", "-c:v", "copy", str(late)], check=True)
+    code, out = script("finalize.py", odd, "late", "Late", "--use-raw", "--dest", dest)
+    check("finalize: sound 40 ms late exits 1", (code, "CHECK" in out), (1, True))
+
+    # ---- nothing is uploaded, and nothing is paid for twice, without being asked
+    import openrouter  # noqa: E402
+    keyed = {"OPENROUTER_API_KEY": "synthetic-key", "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+    for name, args in (("fix_word.py", ["c01", "1", "2", "new words"]), ("video_review.py", [five]), ("thumbnails.py", ["a brief"])):
+        code, out = script(name, odd, *args, env=keyed)
+        check(f"{name}: a key alone does not send anything", (code, "Not sent" in out), (1, True))
+    os.environ.pop("OPENROUTER_API_KEY", None)
+    os.environ["XDG_CONFIG_HOME"] = str(tmp / "cfg")
+    (tmp / "cfg" / "edit-video").mkdir(parents=True)
+    (tmp / "cfg" / "edit-video" / ".env").write_text('OPENROUTER_API_KEY="from-config"\n')
+    check("the key is read from the user's config folder", openrouter.find_key(), "from-config")
+    tries = []
+
+    def broken(error):
+        def urlopen(*a, **k):
+            tries.append(1)
+            raise error
+        return urlopen
+
+    real_open, openrouter.time.sleep = openrouter.urllib.request.urlopen, lambda s: None
+    try:
+        for label, method, error, want in (
+                ("a paid request that timed out", "POST", TimeoutError("read timed out"), 1),
+                ("a paid request that never connected", "POST", openrouter.urllib.error.URLError(ConnectionRefusedError()), 3),
+                ("a read", "GET", TimeoutError("read timed out"), 3)):
+            tries.clear()
+            openrouter.urllib.request.urlopen = broken(error)
+            try:
+                openrouter._req(method, "/x", {} if method == "POST" else None)
+            except RuntimeError:
+                pass
+            check(f"tries for {label}", len(tries), want)
+    finally:
+        openrouter.urllib.request.urlopen = real_open
+    if importlib.util.find_spec("PIL"):
+        import thumbnails  # noqa: E402
+        (tmp / "thumbs").mkdir()
+        for name in ("m_1.png", "m_2.jpg", "m-2_7.png", "grid.png"):
+            (tmp / "thumbs" / name).write_bytes(b"x")
+        check("thumbnails: numbers go on from what is there", thumbnails.next_number(str(tmp / "thumbs"), "m"), 3)
+
+    # ---- retranscribe follows the workspace's language, and --model with a workspace
+    import retranscribe  # noqa: E402
+    heard = {}
+
+    class Model:
+        def transcribe(self, path, **kw):
+            heard.update(kw)
+            return [], None
+
+    retranscribe.asr_model = lambda cfg, d, name="large-v3": heard.update(name=name) or Model()
+    (odd / "config.json").write_text(json.dumps({"language": "de", "fps": 30, "clips": [{"key": "c01", "path": str(five)}]}))
+    argv, sys.argv = sys.argv, ["retranscribe.py", str(odd), "c01", "1", "2", "--model", "small"]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            retranscribe.main()
+    finally:
+        sys.argv = argv
+    check("retranscribe: language and model", (heard.get("language"), heard.get("name")), ("de", "small"))
+
     # ---- generated page script
     import engine  # noqa: E402,F401
     import motion  # noqa: E402
@@ -191,6 +290,19 @@ if "render" in a:
     if shutil.which("node"):
         r = subprocess.run(["node", "--check", "-"], input="var tl={};" + js, capture_output=True, text=True)
         check("page script: an apostrophe in a label parses", (r.returncode, r.stderr[-200:]), (0, ""))
+    page = style.captions_html({"words": [{"w": "List<int>"}], "groups": [{"words": [0]}]})
+    page += scenes.mk_text("a <b> & c", "k", 40)
+    for name, args in (("statement", ([{"text": "cat <file> now", "t": 1, "key": "<file>"}], 0)),
+                       ("checklist", ([("<file>", 1)], 0, "<title>")), ("quote", ("say <this> & go", "<this>", 1)),
+                       ("columns", ([("<head>", 1, [("<item>", 2)])], 0)), ("title_card", ("<topic>", 0, "<kick>", "<sub>")),
+                       ("terminal", ("run it", 1, [("<out>", "out", 2)], 0, "<shell>")),
+                       ("file_tree", ("<name>", [("<leaf>", 0, "file", 1)], 0, ("<note>", [("<line>", 2)], 1)))):
+        track = Track()
+        track.T = style.tokens(str(tmp))
+        page += getattr(scenes, name)(track, "s", (0, 0, 900, 700), *args)
+    raw = re.findall(r"<(?:file|title|this|head|item|topic|kick|sub|out|shell|name|leaf|note|line|int|b)>", page)
+    check("scenes and captions: <...> in text stays text", raw, [])
+    check("scenes: and is still there", all(f"&lt;{w}&gt;" in page for w in ("file", "title", "this", "item", "out", "shell", "leaf", "line", "int")), True)
     new, prev, dst = tmp / "v2", tmp / "v1", tmp / "face"
     new.write_bytes(b"version two")
     prev.write_bytes(b"version one")

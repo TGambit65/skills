@@ -19,10 +19,10 @@ Rules the engine enforces
   - every scene element must be positioned inside page_box / full_box / pip_box (scenes.py takes the box)
 Times come from words: tk.at("governed autonomy") -> start of that phrase on the output timeline.
 """
-import json, math, os, re
+import json, math, os
 
 import scenes, style
-from common import canvas, stacked
+from common import canvas, plain, stacked
 
 TR = 0.6            # layout transition (s): long enough to read as a move, short enough not to lag speech
 MIN_DWELL = 1.5     # a scene on screen for less than this is flagged: viewers need 1.5-3 s to take a graphic in
@@ -44,7 +44,7 @@ class Track:
         self.W, self.H = canvas(cfg); self.vertical = self.H > self.W
         self.valign = "top" if self.vertical and not self.G else "center"   # vertical SPLIT content hangs just under the face;
         # a stacked page band is a whole panel (~850 px tall): top-aligned content left its lower half empty
-        self.tl = json.load(open(os.path.join(d, "cut", f"timeline_{tag}.json")))
+        self.tl = json.load(open(os.path.join(d, "cut", f"timeline_{tag}.json"), encoding="utf-8"))
         self.cap = json.load(open(os.path.join(d, "cut", f"captions_{tag}.json"), encoding="utf-8"))
         self.words = self.cap["words"]; self.D = round(self.tl[-1]["out_end"], 3)
         self.joins = [s["v_out_start"] for s in self.tl[1:]]
@@ -59,7 +59,7 @@ class Track:
         self.screen_src = (cfg.get("screen_cuts") or {}).get(tag)
         self._geometry()
         ft = os.path.join(d, "cut", f"facetrack_{tag}.json")
-        self.ftrack = json.load(open(ft))["track"] if os.path.exists(ft) else None   # face_track.py: [t, cx, cy, h]
+        self.ftrack = json.load(open(ft, encoding="utf-8"))["track"] if os.path.exists(ft) else None   # face_track.py: [t, cx, cy, h]
         self._pending_face = None; self.merged = []; self.pip_since = None
         if self.G and self.G["expand"]:                           # FACE is the full-frame face from the first frame
             x, y, s = self._expanded(); self.add(f"tl.set('#facewrap',{{x:{x},y:{y},scale:{s}}},0);")
@@ -68,7 +68,7 @@ class Track:
     # ------------------------------------------------------------------ geometry from the measured face
     def _geometry(self):
         W, H = self.W, self.H
-        faces = json.load(open(os.path.join(self.d, "faces.json"))) if os.path.exists(os.path.join(self.d, "faces.json")) else {}
+        faces = json.load(open(os.path.join(self.d, "faces.json"), encoding="utf-8")) if os.path.exists(os.path.join(self.d, "faces.json")) else {}
         f = sorted(faces.values(), key=lambda v: v["w"])[len(faces) // 2] if faces else {"cx": W / 2, "cy": H * 0.38, "w": W * 0.3, "h": W * 0.3}
         fh = f["h"] * 1.05                                            # clean cut alternates ~0-10% punch-ins
         ov = self.cfg.get("split", {}); G = self.G
@@ -151,7 +151,7 @@ class Track:
     # ------------------------------------------------------------------ word lookup
     def at(self, phrase, after=0.0, end=False):
         """Start (or end) time of the first occurrence of `phrase` at/after `after` on the output timeline."""
-        n = lambda s: re.sub(r"[^a-z0-9']", "", s.lower())
+        n = plain
         toks = [n(x) for x in phrase.split()]; ws_ = [n(w["w"]) for w in self.words]
         for i in range(len(ws_) - len(toks) + 1):
             if self.words[i]["s"] >= after - 1e-6 and ws_[i:i + len(toks)] == toks:

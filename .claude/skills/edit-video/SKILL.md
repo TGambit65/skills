@@ -56,7 +56,7 @@ and repairing recorder audio dropouts (`audio-repair.md`).
 **Basic is the default:** everything runs on this machine and nothing leaves it. **Full** adds models through one
 OpenRouter key, and runs only when the user asks for the full pipeline or names one of its steps. Never because a key
 happens to be set: full sends the unpublished footage, and for a voice fix a sample of the speaker's voice, to outside
-providers.
+providers. In basic mode those three scripts refuse to run.
 
 | Full step | What it does | Run |
 |---|---|---|
