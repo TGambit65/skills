@@ -25,8 +25,10 @@ Everything else is allowed (exit 0).
 THIS HOOK FAILS CLOSED. An unexpected exception blocks the call with a
 "hook crashed" reason instead of silently allowing it, because a secrets guard
 that waves everything through the moment it hits a bug is not a guard. If that
-ever bites you, the switch is FAIL_CLOSED below - and the regression corpus in
-`_test_hooks.py` exists so you find the bug before the agent does.
+ever bites you, the switch is FAIL_CLOSED below - and the regression corpus
+exists so you find the bug before the agent does. It is `hooks/_test_hooks.py`
+in https://github.com/TGambit65/skills, next to the README this file refers to;
+a copy of this file on its own does not include either.
 
 WHAT A DENY-LIST CAN AND CANNOT DO, HONESTLY
   This is a strong speed bump, not a guarantee. It normalises the command
@@ -38,16 +40,18 @@ WHAT A DENY-LIST CAN AND CANNOT DO, HONESTLY
     - see what a script the agent WROTE will do when it is run (the two-step)
     - stop a `grep -r`/`find` that sweeps the tree without naming the file
     - stop a value that is already in context from being echoed somewhere
-    - block anything if `uv` is missing or the hook times out (Claude Code
-      treats a hook error as non-blocking - see README)
+    - block anything if `uv` is missing or the hook times out, unless its
+      settings entry has `"onFailure": "block"` (Claude Code 2.1.295 or later)
   The guarantee layer for file reads is Claude Code's own `permissions.deny`
   (`Read(./.env)`, `Read(~/.ssh/**)`) plus the sandbox. Run both. The README
   has the paste-ready block.
 
 MAKE IT YOURS: the policy is the tables in the "EDIT THESE" section. Add a path,
 a CLI, a safe `rm -rf` target, or a template suffix there; the code below the
-line should not need touching. Run `python3 .claude/hooks/_test_hooks.py` after
-every edit - it is the only way to know you did not open a hole.
+line should not need touching. Run the corpus after every edit - it is the only
+way to know you did not open a hole. With the whole `hooks/` folder copied, that
+is `python3 .claude/hooks/_test_hooks.py`; with only this file, put your edited
+copy into a clone of the repository's `hooks/` folder and run it there.
 """
 
 import fnmatch
@@ -129,6 +133,14 @@ SECRET_PATH = re.compile(
 # `open('server.key')` match while `jq .key` and `print(obj.key)` do not.
 _KEY_EXTS = r"\.(pem|key|p12|pfx|jks|ppk|keystore)"
 KEY_EXTENSION_IN_SHELL = re.compile(r"[\w./\\-]" + _KEY_EXTS + r"(?=[\"'\s;|&<>]|$)", re.IGNORECASE)
+# `stat server.key`, `test -f certs/server.key`: asking whether a key exists, not
+# reading it. Deliberately narrow: a whole stage, plain unquoted words only, and
+# not in a command that has a variable, a substitution or a pipe.
+KEY_METADATA_STAGE = re.compile(
+    r"(?:^|(?<=[;\n&|]))[ \t]*(?:ls|stat|test|\[\[?)(?:[ \t]+[\w./~=:@%+,*!-]+)*(?:[ \t]+\]\]?)?"
+    r"(?:[ \t]+2>[ \t]?/dev/null)?[ \t]*(?=[;\n&|]|$)"
+)
+KEY_METADATA_UNSAFE = re.compile(r"[$`]|(?<!\|)\|(?!\|)")
 KEY_EXTENSION_PATH = re.compile(r"[\w./\\-]" + _KEY_EXTS + r"$", re.IGNORECASE)
 
 # Basenames a glob/brace pattern is tested against. If a pattern can match one
@@ -219,6 +231,8 @@ DUMP_VERBS = set((
 # `python manage.py $ARG` is fine, `python $SCRIPT` is not.
 INTERPRETERS = set("python python3 python2 py node deno bun ruby perl php bash sh zsh dash ksh pwsh powershell".split())
 SHELLS = set("bash sh zsh dash ksh".split())
+# An interpreter given only one of these prints and exits; it never reads stdin.
+INFO_FLAGS = {"--version", "--help"}
 # Patterns that need the whole command, not one stage.
 OPAQUE_ANYWHERE = (
     (re.compile(r"(\$\(|`)[^)`]*(base64\s+(-d|-D|--decode)|xxd\s+-r)"), "base64/xxd decode captured into a variable"),
@@ -541,6 +555,8 @@ def _opaque_read(verb, args, stage, is_first_stage):
         _, args = _verb(_collapse_substitutions(stage))
     positional = [a.lstrip("<") for a in args if a.lstrip("<") and not a.lstrip("<").startswith("-") and not a.lstrip("<").isdigit()]
     if verb in INTERPRETERS:
+        if len(args) == 1 and args[0] in INFO_FLAGS and verb not in ("pwsh", "powershell"):
+            return None  # `cd app && python3 --version`
         if not positional and not is_first_stage:
             return "piping into an interpreter"  # curl x | bash
         positional = positional[:1]
@@ -586,7 +602,19 @@ def check_shell(command):
     # key material by extension - checked with quotes intact so that
     # open('server.key') is caught and print(obj.key) is not
     for view in (command, shell_view):
+        if not KEY_METADATA_UNSAFE.search(view):
+            view = KEY_METADATA_STAGE.sub(" ", view)
         m = KEY_EXTENSION_IN_SHELL.search(view)
+        if m and not _is_template(m.group(0)):
+            raise Block("access to a key file", m.group(0))
+    # the same names inside $(...), `...` or ( ... ), where a `)` follows them
+    nested = [m.group(1) or m.group(2) or "" for m in SUBSTITUTION.finditer(shell_view)]
+    nested += [stage.rstrip(" )") for stage, _ in _stages(shell_view)
+               if stage.count(")") > stage.count("(") and _verb(stage)[0] in READER_VERBS]
+    nested += [stage.strip(" ()") for stage, _ in _stages(shell_view)
+               if stage.lstrip().startswith("(") and _verb(stage)[0] in READER_VERBS]
+    for body in nested:
+        m = KEY_EXTENSION_IN_SHELL.search(body)
         if m and not _is_template(m.group(0)):
             raise Block("access to a key file", m.group(0))
 
@@ -702,8 +730,9 @@ def main():
             print(
                 "BLOCKED: pre_tool_use_secrets.py crashed (" + type(exc).__name__ + ") and is set to FAIL CLOSED, "
                 "because a secrets guard that silently allows on error is not a guard.\n"
-                "Human: run `python3 .claude/hooks/_test_hooks.py` to find the bug, or set FAIL_CLOSED = False "
-                "in the hook while you fix it.",
+                "Human: every matched tool call stays blocked until this is fixed. To get going again, remove this "
+                "hook's PreToolUse entry from .claude/settings.json, fix or re-copy the hook, then put the entry back. "
+                "The test corpus that finds the bug is hooks/_test_hooks.py in https://github.com/TGambit65/skills.",
                 file=sys.stderr,
             )
             sys.exit(2)
