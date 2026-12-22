@@ -5,7 +5,9 @@ PR #7 merged `coleam00/skills` 1.11.0 into this fork and brought in four skills:
 37 Major, 52 Minor, 10 Trivial, none Critical. This file records what became of the 37 Major ones.
 
 **Result: all 37 describe real behaviour. 32 are confirmed as written, 5 are real but overstated or a
-deliberate trade-off, none is a false alarm.** One is fixed (F32, by PR #8). The other 36 are open.
+deliberate trade-off, none is a false alarm.** Ten are fixed: F32 by PR #8, and F04 to F10, F14 and F22 by PR #10.
+The other 27 are open. This record is meant to be merged after those two PRs; until they are merged, their fixes are
+not on `main`. The tables describe the code as it was at the upstream merge, before any fix.
 
 Every finding except F32 is in code or text that came from upstream, at merge commit `5c5ce46`.
 
@@ -19,7 +21,7 @@ Every finding except F32 is in code or text that came from upstream, at merge co
   by a small WAV shim, and the transcriber by a stub. No real credential or recording was used.
 - **Not kept.** The repro drivers lived in a scratch folder and are not in this repository. The "Evidence"
   column gives the input that shows each defect, which is enough to rebuild them.
-- **Not done.** No fix was written or tested. The Minor and Trivial comments were not triaged. No live
+- **Not done.** The triage itself wrote no fixes; PRs #8 and #10 did that afterwards. The Minor and Trivial comments were not triaged. No live
   Claude Code session, real HyperFrames render or real transcription was run.
 - **Severity** is this triage's own judgment, not CodeRabbit's (which called all 37 Major).
 
@@ -35,8 +37,8 @@ Every finding except F32 is in code or text that came from upstream, at merge co
 
 | ID | Where | Verdict | Sev. | What happens | Evidence | Smallest fix |
 |---|---|---|---|---|---|---|
-| F04 | `SKILL.md:143-144` | Confirmed | **High** | The skill tells the agent to run `git log -p` on the config paths, which prints current and past secrets into the stored conversation. | A token committed and later replaced by `${API_TOKEN}`: the scanner prints `<redacted>`, `git log -p` prints the token twice. | Default to `git log --stat --format='%h %an %ad %s'`; show patches only through a redacting filter. |
-| F10 | `references/remediation.md:68` | Partly | Medium | The suggested hook command leaves `${CLAUDE_PROJECT_DIR}` unquoted, so a project path with a space breaks it. It fails closed: every matched tool call is refused. | With `.../My Project`: `error: Failed to spawn: .../My`, exit 2, even for a harmless Read. | Quote the path, or use the exec (`args`) form. |
+| F04 | `SKILL.md:143-144` | Confirmed | **High** | The skill tells the agent to run `git log -p` on the config paths, which prints current and past secrets into the stored conversation. | A token committed and later replaced by `${API_TOKEN}`: the scanner prints `<redacted>`, `git log -p` prints the token twice. | Print no patch from either command: use `--stat` for both `git log` and the `git diff HEAD@{1}` beside it, and leave out commit subjects, which can hold a secret too. **Fixed by PR #10.** |
+| F10 | `references/remediation.md:68` | Partly | Medium | The suggested hook command leaves `${CLAUDE_PROJECT_DIR}` unquoted, so a project path with a space breaks it. It fails closed: every matched tool call is refused. | With `.../My Project`: `error: Failed to spawn: .../My`, exit 2, even for a harmless Read. | Quote the path, or use the exec (`args`) form. **Fixed by PR #10.** |
 
 ## agent-config-audit: the reference guard hook (`references/secrets-guard-hook.py`)
 
@@ -53,13 +55,14 @@ the reference wrongly blocks (`rm build/app-frontend.js`, `git rm docs/self-refe
 | F09 | `:62` | Confirmed | Medium-high | `cd /tmp && env`; `(env)`; `true && env > /tmp/x` | blocks |
 
 Smallest fix for all five: ship the fork's hardened hook as the skill's reference instead of this copy.
+**Fixed by PR #10**, which does that.
 
 ## edit-video: wrong output shipped, or a check that passes when it should not
 
 | ID | Where | Verdict | Sev. | What happens | Evidence | Smallest fix |
 |---|---|---|---|---|---|---|
-| F22 | `scripts/finalize.py:54` | Confirmed | **High** | The render's return code is never read. If the render fails, the previous render is packaged as a new version and reported OK. | A page with a missing image: `render.py` exits 1, `finalize.py` prints `myvideo_v1.mp4 ... OK`, exit 0. | Exit when the render's return code is non-zero. |
-| F14 | `scripts/captions.py:22-31` | Confirmed | **High** | The phrase splitter loops forever when a phrase cannot fit. No output, no error. | 1080x1920 with `_keep: ["Model Context Protocol servers"]`: killed by `timeout 10`, exit 124. | Stop when `k > n`; let an over-long phrase stand alone. |
+| F22 | `scripts/finalize.py:54` | Confirmed | **High** | The render's return code is never read. If the render fails, the previous render is packaged as a new version and reported OK. | A page with a missing image: `render.py` exits 1, `finalize.py` prints `myvideo_v1.mp4 ... OK`, exit 0. | Exit when the render's return code is non-zero. **Fixed by PR #10.** |
+| F14 | `scripts/captions.py:22-31` | Confirmed | **High** | The phrase splitter loops forever when a phrase cannot fit. No output, no error. | 1080x1920 with `_keep: ["Model Context Protocol servers"]`: killed by `timeout 10`, exit 124. | Stop when `k > n`; let an over-long phrase stand alone. **Fixed by PR #10.** |
 | F17 | `scripts/push.py:116-121` | Confirmed | Medium | An interrupted push render leaves a partial file that the next run moves over the kept composite. | Run 1 killed mid-encode, run 2 plain: `composite_a1.mp4` becomes the unreadable 3 MB partial. | Encode to a temp name, replace on success, then write the marker. |
 | F13 | `scripts/cutpoints.py:209` | Confirmed | Medium | A splice outside the segment, or overlapping another, writes a negative-length part and restores audio that was cut. | Splice `[5,6]` with in point 10 gives `in 10.00 out 5.00 (-5.00s)`. Also fires with no override when the detected in point lands inside a splice. | Clamp splices to the segment, merge overlaps, exit if any part has out <= in. |
 | F16 | `scripts/long_to_shorts.py:64` | Confirmed | Medium | Re-running with fewer spans leaves the old clips in place, and the next step picks them up. A span dropped on purpose comes back. | 3 spans then 2: `s1-face 03.mkv` remains, `init_workspace.py` reports `clips=3`. | Delete the name's old clips before writing. |
@@ -103,7 +106,7 @@ Smallest fix for all five: ship the fork's hardened hook as the skill's referenc
 
 | ID | Where | Verdict | What happens | Status |
 |---|---|---|---|---|
-| F32 | `README.md:34` | Confirmed | The install commands pointed at `coleam00/skills`, so users got upstream. | Fixed by PR #8. |
+| F32 | `README.md:34` | Confirmed | The install commands pointed at `coleam00/skills`, so users got upstream. | **Fixed by PR #8.** |
 
 ## Found by the checkers, not by CodeRabbit
 
@@ -119,10 +122,12 @@ All executed unless marked.
 
 ## Suggested order
 
+Items 1 to 3 are done, in PR #10.
+
 1. **Guard hook (F05–F09).** Replace the reference copy with the fork's hardened hook. One change, five findings.
 2. **F04.** A wording change in `SKILL.md`; it stops the skill leaking the secrets it is looking for.
 3. **F22 and F14.** One- and two-line fixes for the two `edit-video` defects that fail silently.
-4. **Auditor false negatives (F01, F02, F03) and F10.** The skill has a 188-check test suite to extend.
+4. **Auditor false negatives (F01, F02, F03).** F10, first listed here, is done in PR #10. The skill has a 188-check test suite to extend.
 5. **Report all of it upstream.** Every open finding is upstream's code. Fixes made only here will conflict
    with upstream's next release of the same files; upstream changed `edit-video` in seven commits between
    2026-11-09 and 2026-11-14.
