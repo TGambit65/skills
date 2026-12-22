@@ -30,7 +30,7 @@ stop something*:
 ## The execution protocol (how a hook talks to Claude Code)
 
 - **Input:** Claude Code passes a JSON object on **stdin** - always includes `session_id`, `cwd` (it follows every
-  `cd`, so it is not the project root; take that from the `CLAUDE_PROJECT_DIR` environment variable),
+  `cd`, so it is not the project root; take that from the `CLAUDE_PROJECT_DIR` environment variable, which in turn does not follow the agent into a worktree),
   `hook_event_name`; event-specific fields like `tool_name` + `tool_input` (tool events), `prompt`
   (UserPromptSubmit), `source` (SessionStart).
 - **Output / control:**
@@ -133,8 +133,19 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
 >       env["PATH"] = os.pathsep.join(parts)
 >       return env
 >
->   # the project folder; `cwd` moves when the agent runs `cd`, so it is only the fallback
->   root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or hook_input["cwd"])
+>   def _checkout(path) -> list:
+>       """[top folder, shared .git folder] of the git checkout `path` is in; [] outside git."""
+>       r = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel", "--git-common-dir"],
+>                          capture_output=True, text=True)
+>       top, common = (r.stdout.splitlines() + ["", ""])[:2]
+>       return [Path(top).resolve(), (Path(path) / common).resolve()] if r.returncode == 0 else []
+>
+>   # The project folder. `cwd` moves when the agent runs `cd`, so it is only the fallback, except in a
+>   # worktree of the project: CLAUDE_PROJECT_DIR stays on the checkout the session started in.
+>   root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or hook_input["cwd"]).resolve()
+>   start, now = _checkout(root), _checkout(hook_input["cwd"])
+>   if start and now and start[1] == now[1]:
+>       root = now[0] / root.relative_to(start[0])
 >   result = subprocess.run(
 >       TEST_COMMAND, shell=True, capture_output=True, text=True,
 >       cwd=str(root), env=_project_env(root),

@@ -83,6 +83,7 @@ REDACT = (
     # does not fire between `_` and the keyword, so the name is matched whole. The name is kept, the value is not.
     (re.compile(r"(?i)(?<![A-Za-z0-9_-])([A-Za-z0-9_-]*" + _KEYWORD + r"[A-Za-z0-9_-]*)([\\\"']*\s*[=:]\s*)" + _VALUE),
      r"\1\2[REDACTED]"),
+    (re.compile(r"(?i)(\b(?:set-)?cookie[\\\"']*\s*:\s*[\\\"']*)[^\"'\r\n]+"), r"\1[REDACTED]"),   # a header, up to its end
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://[REDACTED]@"),  # user:pass@ in a URL
 )
 
@@ -104,7 +105,8 @@ def _project_root(data: dict) -> Path:
 def _redact_all(value):
     """The same payload with every string in it scrubbed. A field named like a credential loses its value."""
     if isinstance(value, dict):
-        return {k: "[REDACTED]" if isinstance(v, str) and re.search(_KEYWORD + "$", str(k), re.IGNORECASE)
+        return {k: "[REDACTED]" if (isinstance(v, str) and re.search(_KEYWORD + "$", str(k), re.IGNORECASE))
+                or (v and re.search("cookies?$", str(k), re.IGNORECASE))
                 else _redact_all(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact_all(v) for v in value]

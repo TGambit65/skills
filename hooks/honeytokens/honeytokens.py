@@ -28,18 +28,21 @@ def seen(value):  # was any token in this text?
     text = json.dumps(value)
     return any(t in text for t in TOKENS)
 
+def call(c):  # never the input itself: it can hold a token, or a real key. The id finds the call in the transcript
+    return f"{c.get('tool_name', '')} ({c.get('tool_use_id', 'no id')})"
+
 def trip(where):
     if not locked:
         LOCKS.open("a").write(session + "\n")
     LOG.open("a").write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  session={session}  {where}\n")
 
 if name == "PostToolBatch":  # what the model is about to see: stop before its next turn
-    hits = [c["tool_name"] + " " + json.dumps(c.get("tool_input"))[:200] for c in event.get("tool_calls", []) if seen(c.get("tool_response"))]
+    hits = [call(c) for c in event.get("tool_calls", []) if seen(c.get("tool_response"))]
     if hits or locked:
         if hits: trip("read by: " + " | ".join(hits))
         print(json.dumps({"continue": False, "stopReason": STOP}))
 elif name == "PreToolUse" and (locked or seen(event.get("tool_input"))):  # never let it use a token
-    if not locked: trip("tried to use a token: " + event.get("tool_name", ""))
+    if not locked: trip("tried to use a token: " + call(event))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": STOP}}))
 elif name == "UserPromptSubmit" and locked:  # the session stays locked
     print(json.dumps({"decision": "block", "reason": STOP}))

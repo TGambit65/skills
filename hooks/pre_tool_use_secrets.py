@@ -383,6 +383,12 @@ GIT_GLOBAL_OPTS = re.compile(r"^(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s
 PROGRAM_FIRST = {"awk", "gawk", "mawk", "sed", "jq", "yq"}
 
 
+# A credential typed into the command itself, so that a block message does not repeat it.
+TYPED_SECRET = re.compile(r"(?i)([\w-]*(?:pass|secret|token|key|cred|auth)[\w-]*[\"']?\s*[=:]\s*(?:(?:bearer|basic)\s+)?"
+                          r"|--[\w-]*(?:pass|secret|token|key|cred)[\w-]*\s+|\b(?:bearer|basic)\s+)"
+                          r"(?:\"[^\"]*\"?|'[^']*'?|\S+)")
+
+
 class Block(Exception):
     """Raised with (reason, evidence). Evidence is a fragment of the COMMAND,
     never file contents - and it is clipped so a value typed into a command
@@ -392,7 +398,7 @@ class Block(Exception):
         """A block reason, plus a short excerpt of the input that triggered it."""
         super().__init__(reason)
         self.reason = reason
-        self.evidence = evidence.translate(UNQUOTED).replace(EMPTY_WORD, "''")[:60]
+        self.evidence = TYPED_SECRET.sub(r"\1***", evidence.translate(UNQUOTED).replace(EMPTY_WORD, "''"))[:60]
 
 
 def _is_template(word):
@@ -828,7 +834,8 @@ def _rm_is_blocked(verb, args, force=False):
     for t in targets:
         t = re.sub(r"^(\./)+", "", t).rstrip("/")
         parts = t.split("/")
-        if not t or t.startswith(("/", "~", "$", "-")) or ".." in parts or "\\" in t:
+        # A variable anywhere: unquoted, its value can hold a space and become several targets.
+        if not t or t.startswith(("/", "~", "-")) or "$" in t or ".." in re.split(r"[/{},]", t) or "\\" in t:
             return True
         if any(fnmatch.fnmatchcase(parts[0], p) for p in RM_SAFE_TARGETS):
             continue   # inside a generated folder

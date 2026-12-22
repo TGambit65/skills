@@ -101,11 +101,36 @@ def _test_files(root: Path) -> dict:
     return seen
 
 
-def _project_root(data: dict) -> Path:
-    """Claude Code's project folder. The payload's `cwd` follows every `cd` the agent
-    makes, so it is only the fallback."""
+def _checkout(path) -> "tuple | None":
+    """(top folder, shared .git folder) of the git checkout `path` is in. In a worktree,
+    `.git` is a file that points into the main checkout's .git folder."""
+    path = Path(path).resolve()
+    for top in (path, *path.parents):
+        git = top / ".git"
+        if git.is_dir():
+            return top, git.resolve()
+        if git.is_file():
+            target = (top / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+            return top, target.parents[1] if target.parent.name == "worktrees" else target
+    return None
+
+
+def _project_root(cwd) -> Path:
+    """Claude Code's project folder, or its counterpart in the worktree `cwd` is in:
+    CLAUDE_PROJECT_DIR does not move when the agent enters a worktree. `cwd` also follows
+    every `cd`, so by itself it is only the fallback."""
     project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
-    return Path(project) if project and os.path.isdir(project) else Path(data.get("cwd") or ".")
+    if not project or not os.path.isdir(project):
+        return Path(cwd or ".")
+    try:
+        start, now = _checkout(project), _checkout(cwd or project)
+        if start and now and start[0] != now[0] and start[1] == now[1]:
+            moved = now[0] / Path(project).resolve().relative_to(start[0])
+            if moved.is_dir():
+                return moved
+    except (OSError, ValueError, IndexError, RuntimeError):
+        pass
+    return Path(project)
 
 
 def _snapshot_path(session_id: str, suffix: str = ".json") -> Path:
@@ -255,7 +280,7 @@ def main() -> None:
         test_command = os.environ.get("TEST_COMMAND", "").strip() or TEST_COMMAND
         test_subdir = os.environ.get("TEST_SUBDIR", "").strip() or TEST_SUBDIR
 
-        project_root = _project_root(data)
+        project_root = _project_root(data.get("cwd"))
         run_dir = project_root / test_subdir if test_subdir else project_root
         if not run_dir.is_dir():
             print(

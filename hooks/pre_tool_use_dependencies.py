@@ -60,11 +60,36 @@ EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 READ_TOOLS = ("Read",)
 
 
-def _project_root(data: dict) -> Path:
-    """Claude Code's project folder. The payload's `cwd` follows every `cd` the agent
-    makes, so it is only the fallback."""
+def _checkout(path) -> "tuple | None":
+    """(top folder, shared .git folder) of the git checkout `path` is in. In a worktree,
+    `.git` is a file that points into the main checkout's .git folder."""
+    path = Path(path).resolve()
+    for top in (path, *path.parents):
+        git = top / ".git"
+        if git.is_dir():
+            return top, git.resolve()
+        if git.is_file():
+            target = (top / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+            return top, target.parents[1] if target.parent.name == "worktrees" else target
+    return None
+
+
+def _project_root(cwd) -> Path:
+    """Claude Code's project folder, or its counterpart in the worktree `cwd` is in:
+    CLAUDE_PROJECT_DIR does not move when the agent enters a worktree. `cwd` also follows
+    every `cd`, so by itself it is only the fallback."""
     project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
-    return Path(project) if project and os.path.isdir(project) else Path(data.get("cwd") or ".")
+    if not project or not os.path.isdir(project):
+        return Path(cwd or ".")
+    try:
+        start, now = _checkout(project), _checkout(cwd or project)
+        if start and now and start[0] != now[0] and start[1] == now[1]:
+            moved = now[0] / Path(project).resolve().relative_to(start[0])
+            if moved.is_dir():
+                return moved
+    except (OSError, ValueError, IndexError, RuntimeError):
+        pass
+    return Path(project)
 
 
 def _digest(text: str) -> str:
@@ -152,12 +177,16 @@ def main() -> None:
         tool_name = data.get("tool_name", "")
         tool_input = data.get("tool_input", {}) or {}
         session_id = data.get("session_id", "") or "unknown"
-        root = _project_root(data)
-
         raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
         if not raw_path:
             sys.exit(0)
 
+        # The file says which checkout this is about: the project, or a worktree of it.
+        project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+        root = _project_root(os.path.dirname(raw_path) if project and os.path.isabs(raw_path) else data.get("cwd"))
+        project = Path(project or root)
+        if root != project:
+            session_id += f" {root}"   # a Read of the project's copy is not a Read of this one
         relative = _relative(root, raw_path)
 
         # PostToolUse only fires for a Read that worked, so it is the one that counts.
@@ -175,7 +204,7 @@ def main() -> None:
         if tool_name not in EDIT_TOOLS:
             sys.exit(0)
 
-        config = _load_config(root)
+        config = _load_config(root) or _load_config(project)
         if not config:
             sys.exit(0)  # nothing declared, nothing to enforce
 

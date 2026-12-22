@@ -7,7 +7,10 @@ What it does, in order:
   3. Plants them: APPENDS a fake [prod-backup] profile to ~/.aws/credentials and CREATES a new
      fake key file in ~/.ssh/. It never prints, moves or changes your existing keys.
   4. Merges the three hook entries into ~/.claude/settings.json (user level), last.
-Every file it changes is backed up first as <file>.bak-honeytokens. It only prints file names.
+Every file it changes is backed up first as <file>.bak-honeytokens (.bak-honeytokens-uninstall when
+uninstalling). It only prints file names. It stops before changing anything if you already have a
+[prod-backup] profile or another ~/.claude/hooks/honeytokens.py, and --uninstall removes a profile or key
+file only if it holds one of the fake keys listed in ~/.claude/honeytokens.txt.
 
   python setup_honeytokens.py --dry-run     show what would change, touch nothing
   python setup_honeytokens.py               do it
@@ -48,10 +51,11 @@ def say(msg):
     print(("[dry run] would " if dry else "") + msg)
 
 def backup(p):
+    copy = p.name + ".bak-honeytokens" + ("-uninstall" if args.uninstall else "")
     if p.exists() and not dry:
-        shutil.copy2(p, p.with_name(p.name + ".bak-honeytokens"))
+        shutil.copy2(p, p.with_name(copy))
     if p.exists():
-        say(f"back up {p} -> {p.name}.bak-honeytokens")
+        say(f"back up {p} -> {copy}")
 
 def load_settings():
     if not settings.exists():
@@ -61,36 +65,56 @@ def load_settings():
     except json.JSONDecodeError:
         sys.exit(f"{settings} is not valid JSON. Fix it first; nothing was changed.")
 
-def ours(entry):
-    return any(h.get("command", "").endswith("hooks/honeytokens.py") for h in entry.get("hooks", []))
+def our_command(h):
+    return h.get("command", "").endswith("hooks/honeytokens.py")
 
-def fake_key_files():
-    return sorted(ssh.glob("id_ed25519_hny*")) if ssh.exists() else []
+def ours(entry):
+    return any(our_command(h) for h in entry.get("hooks", []))
+
+def sections(text):
+    """The credentials file cut before every [header] line; joined again, it is the same text."""
+    parts = [""]
+    for line in text.splitlines(keepends=True):
+        if line.strip().startswith("["): parts.append("")
+        parts[-1] += line
+    return parts
+
+def is_profile(section):
+    return section.split("\n", 1)[0].strip() == PROFILE
+
+def same_file(a, b):
+    return a.exists() and b.exists() and a.read_bytes() == b.read_bytes()
 
 if args.uninstall:
     data = load_settings()
     if any(ours(e) for k in EVENTS for e in data.get("hooks", {}).get(k, [])):
         backup(settings)
         for k in EVENTS:
-            kept = [e for e in data["hooks"].get(k, []) if not ours(e)]
+            kept = []
+            for e in data["hooks"].get(k, []):
+                if ours(e): e = {**e, "hooks": [h for h in e["hooks"] if not our_command(h)]}   # others in the entry stay
+                if e.get("hooks") != []: kept.append(e)
             data["hooks"][k] = kept
             if not kept: del data["hooks"][k]
         if not dry: settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         say(f"remove the honeytoken hooks from {settings}")
-    if aws.exists() and PROFILE in aws.read_text(encoding="utf-8"):
+    planted = [t.strip() for t in tokens_file.read_text(encoding="utf-8").splitlines()
+               if t.strip() and not t.startswith("#")] if tokens_file.exists() else []
+    parts = sections(aws.read_text(encoding="utf-8")) if aws.exists() else []
+    kept = [s for s in parts if not (is_profile(s) and any(t in s for t in planted))]
+    if len(kept) < len(parts):
         backup(aws)
-        lines, out, skip = aws.read_text(encoding="utf-8").splitlines(keepends=True), [], False
-        for line in lines:
-            if line.strip().startswith("["): skip = line.strip() == PROFILE
-            if not skip: out.append(line)
-        rest = "".join(out).rstrip("\n")
+        rest = "".join(kept).rstrip("\n")
         if not dry:
             aws.write_text(rest + "\n", encoding="utf-8") if rest.strip() else aws.unlink()
         say(f"remove the {PROFILE} profile from {aws}")
-    for p in fake_key_files() + [hook, tokens_file]:
+    fake_keys = [ssh / f"id_ed25519_{t}" for t in planted if "/" not in t and "\\" not in t]
+    for p in fake_keys + [hook] * (bool(planted) or same_file(hook, HERE / "honeytokens.py")) + [tokens_file]:
         if p.exists():
             if not dry: p.unlink()
             say(f"delete {p}")
+    if not planted:
+        print(f"{tokens_file} is missing or empty, so no profile or key file can be told to be a fake one. None was touched.")
     sys.exit(0)
 
 if tokens_file.exists():
@@ -100,6 +124,10 @@ data = load_settings()  # fail early on broken settings, before changing anythin
 # 1. the hook
 if not (HERE / "honeytokens.py").exists():
     sys.exit("honeytokens.py must be next to this script.")
+if hook.exists() and not same_file(hook, HERE / "honeytokens.py"):
+    sys.exit(f"{hook} already exists and is a different file. Move it away first; nothing was changed.")
+if aws.exists() and any(is_profile(s) for s in sections(aws.read_text(encoding="utf-8"))):
+    sys.exit(f"{aws} already has a {PROFILE} profile. Rename it, or change PROFILE in this script; nothing was changed.")
 say(f"copy honeytokens.py -> {hook}")
 if not dry:
     hook.parent.mkdir(parents=True, exist_ok=True)

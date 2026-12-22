@@ -31,11 +31,12 @@ check("clean prompt: allowed", out is None)
 check("no lock file yet", not (d / "honeytokens.locked").exists())
 
 # 2. token in a tool result (any tool, any shape) trips
-rc, out, _ = run(batch(f"DATABASE_URL=postgres://x\nSTRIPE_KEY={T1}\n", tool="Bash", inp={"command": "python s.py"}))
+rc, out, _ = run(batch(f"DATABASE_URL=postgres://x\nSTRIPE_KEY={T1}\n", tool="Bash", inp={"command": "python s.py --key real-one"}))
 check("token in Bash output: continue false", out and out.get("continue") is False, out)
 check("stopReason never contains the token", out and T1 not in out["stopReason"] and T2 not in out["stopReason"])
 check("session locked", S in (d / "honeytokens.locked").read_text())
-check("log line written", "python s.py" in (d / "honeytokens.log").read_text())
+check("log line names the call", "Bash (t1)" in (d / "honeytokens.log").read_text())
+check("log leaves out the tool input", "real-one" not in (d / "honeytokens.log").read_text())
 check("log never contains the token", T1 not in (d / "honeytokens.log").read_text())
 
 # 3. locked session: every tool call denied, every prompt blocked, every batch stopped

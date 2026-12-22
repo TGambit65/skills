@@ -42,7 +42,7 @@ Rules got ignored. Guards did not.
 |---|---|---|---|---|
 | `pre_tool_use_secrets.py` | **PreToolUse** | Refuses the routes to a credential it can see: env files, ssh keys, `.pem`/`.key`, `.aws`, `.netrc`, `.npmrc`, dumping the process environment, credential CLIs (`gh auth token`, `vault read`), and the obvious ways of hiding the filename (globs, braces, `$VAR`, `$(...)`, `base64 -d`, `xargs cat`, `eval`). Refuses irreversible mass deletes: `rm -rf`, `find -delete`, `git clean -f`, `git reset --hard`, `git push --force`. Committed `.env.example` and `rm -rf node_modules` are allowed. | **Yes** | **Fails closed** |
 | [`honeytokens/`](honeytokens/) | **PostToolBatch** + PreToolUse + UserPromptSubmit | Fake keys as tripwires. The moment one shows up in anything the agent read, it stops before the model gets another turn and the session locks. Catches what slips past a blocking hook. It has its own installer and tests. | **Yes** | Fails open, **loudly** (exit 1) |
-| `pre_tool_use_dependencies.py` | **PreToolUse** + PostToolUse (Read) | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies, from first line to last, this session. | **Yes** (or injects) | Fails open |
+| `pre_tool_use_dependencies.py` | **PreToolUse** + PostToolUse (Read) | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies, from first line to last, this session. That is `MODE = "block"`. `MODE = "context"` lets the edit through and hands the agent the first 2,000 characters of each dependency instead, which then counts as read. | **Yes** (or injects) | Fails open |
 | `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`, with credential-shaped values scrubbed. A greppable audit trail of everything the agent did. | No | Fails open |
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. | No | Fails open |
 | `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures, up to five times in a row (`MAX_BLOCKS`). After that the agent may finish on red, and you see an error that says so. Green-because-the-tests-changed (or vanished) also blocks, with the same limit; then you get the list of changed tests, and it is yours to accept or undo. | **Yes** | Fails open, **loudly** (exit 1) |
@@ -285,6 +285,8 @@ testing, counts its blocks in a row, and stands down after five.
 **6. `cwd` is not the project root.** It follows every `cd` the agent makes. Take the root from the
 `CLAUDE_PROJECT_DIR` environment variable, which Claude Code sets for every hook, and use `cwd` only as a fallback.
 Otherwise a hook stops finding its config, or runs your tests in the wrong folder, as soon as the agent changes folder.
+The exception is a git worktree the agent enters during the session: the variable keeps pointing at the first checkout.
+`_project_root` in `stop_tests_must_pass.py` handles both.
 
 **7. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
 because of your shell profile works when you test by hand and fails when the hook runs it. And if your profile

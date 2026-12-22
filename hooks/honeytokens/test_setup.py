@@ -72,6 +72,27 @@ check("uninstall: settings back to the original", json.loads((h / ".claude/setti
 check("uninstall: fake ssh key, hook and tokens gone", not fake[0].exists() and not (h / ".claude/hooks/honeytokens.py").exists() and not (h / ".claude/honeytokens.txt").exists())
 check("uninstall: real key still there", (h / ".ssh/id_ed25519").read_text() == KEY0)
 
+# what the user already had under the same names is never taken for ours
+hu = sandbox(); (hu / ".ssh/id_ed25519_hny_work").write_text(KEY0)
+(hu / ".aws/credentials").write_text(AWS0 + "[prod-backup]\naws_access_key_id = REAL\n"); before = snapshot(hu)
+r = run(hu); check("existing prod-backup profile: refuses, changes nothing", r.returncode != 0 and snapshot(hu) == before, r.stdout)
+r = run(hu, "--uninstall"); check("uninstall without a setup: changes nothing", r.returncode == 0 and snapshot(hu) == before, r.stderr)
+(hu / ".aws/credentials").write_text(AWS0); (hu / ".claude/hooks").mkdir(); (hu / ".claude/hooks/honeytokens.py").write_text("mine")
+before = snapshot(hu); r = run(hu)
+check("another honeytokens.py hook: refuses, changes nothing", r.returncode != 0 and snapshot(hu) == before, r.stdout)
+r = run(hu, "--uninstall"); check("and uninstall leaves it", r.returncode == 0 and snapshot(hu) == before, r.stderr)
+(hu / ".claude/hooks/honeytokens.py").unlink(); r = run(hu)
+s = json.loads((hu / ".claude/settings.json").read_text()); s["hooks"]["PreToolUse"][0]["hooks"].append({"type": "command", "command": "echo mine"})
+(hu / ".claude/settings.json").write_text(json.dumps(s))
+with (hu / ".aws/credentials").open("a") as f: f.write("[prod-backup]\naws_access_key_id = REAL\n")
+r = run(hu, "--uninstall")
+check("uninstall: a key file with a similar name stays", (hu / ".ssh/id_ed25519_hny_work").read_text() == KEY0
+      and len(list((hu / ".ssh").iterdir())) == 2, r.stdout + r.stderr)
+check("uninstall: a real profile of the same name stays", (hu / ".aws/credentials").read_text() == AWS0 + "\n[prod-backup]\naws_access_key_id = REAL\n", (hu / ".aws/credentials").read_text())
+check("uninstall: another command in the same entry stays",
+      json.loads((hu / ".claude/settings.json").read_text())["hooks"]["PreToolUse"] == [{"matcher": "*", "hooks": [{"type": "command", "command": "echo mine"}]}])
+check("uninstall: the backups from setup are kept", (hu / ".aws/credentials.bak-honeytokens").read_text() == AWS0)
+
 # fresh machine (no files at all)
 h2 = sandbox(existing=False); r = run(h2)
 check("fresh home: creates everything", r.returncode == 0 and (h2 / ".aws/credentials").exists() and (h2 / ".claude/settings.json").exists(), r.stderr)
@@ -82,5 +103,5 @@ check("broken settings.json: aborts", r.returncode != 0)
 check("broken settings.json: nothing changed", snapshot(h3) == before)
 
 print(f"\n{fails} failure(s)")
-for d in (h, h2, h3): shutil.rmtree(d, ignore_errors=True)
+for d in (h, h2, h3, hu): shutil.rmtree(d, ignore_errors=True)
 sys.exit(1 if fails else 0)

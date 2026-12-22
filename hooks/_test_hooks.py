@@ -86,6 +86,11 @@ SECRETS_CASES = [
     bash("rm -rf *", BLOCK, "glob target"),
     bash("rm -rf ~", BLOCK, "home"),
     bash("rm -rf $DIR", BLOCK, "variable target"),
+    bash("P='a src b'; rm -rf cache/$P/node_modules", BLOCK, "a variable inside the path"),
+    bash('rm -rf "dist/$X"', BLOCK, "a variable inside an allowlisted dir"),
+    bash("echo 'password=hunter2' $API_TOKEN", BLOCK, "the message leaves out a typed credential"),
+    bash("rm -rf dist/{,../src}", BLOCK, "traversal inside braces"),
+    bash("rm -rf dist/{a,b}", ALLOW, "braces inside an allowlisted dir"),
     bash("rm -rf node_modules/../src", BLOCK, "traversal out of an allowlisted dir"),
     bash("rm -rf node_modules /", BLOCK, "one safe target does not launder a second"),
     bash("rm -rf node_modules/.cache", ALLOW, "[decision] allowlisted regenerable dir"),
@@ -631,6 +636,17 @@ SECRETS_CASES = [
 # ----------------------------------------------------------------------------
 # stop_tests_must_pass.py - needs a scratch project and a session
 # ----------------------------------------------------------------------------
+def with_worktree(folder, files):
+    """A git repo holding `files`, and a worktree of it. Returns both folders."""
+    main, tree = folder / "main", folder / "tree"
+    for name, text in files.items():
+        (main / name).parent.mkdir(parents=True, exist_ok=True)
+        (main / name).write_text(text, encoding="utf-8")
+    subprocess.run("git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm a "
+                   "&& git worktree add -q ../tree -b tree", shell=True, cwd=str(main), check=True)
+    return main, tree
+
+
 def stop_cases(scratch):
     """Cases for the stop hook: red and green test runs, loop guard, and test-file tampering."""
     proj = scratch / "proj"
@@ -655,6 +671,8 @@ def stop_cases(scratch):
         """Put the original test file back."""
         test_file.write_text("def test_a():\n    assert True\n", encoding="utf-8")
 
+    main, tree = with_worktree(scratch / "stopgit", {"src/a.py": "a\n"})
+    (main / "marker").write_text("x", encoding="utf-8")   # in the main checkout only
     red = {"TEST_COMMAND": "exit 1"}
     inner = proj / "src"
     inner.mkdir()
@@ -679,6 +697,12 @@ def stop_cases(scratch):
         Case(STOP, deep, ALLOW, "after a cd, the tests still run in the project folder",
              env={"TEST_COMMAND": "test -f marker", "CLAUDE_PROJECT_DIR": str(proj)}),
         Case(STOP, deep, BLOCK, "without CLAUDE_PROJECT_DIR it falls back to cwd", env={"TEST_COMMAND": "test -f marker"}),
+        Case(STOP, dict(deep, cwd=str(tree / "src")), BLOCK, "in a worktree of the project, its own tests run",
+             env={"TEST_COMMAND": "test -f marker", "CLAUDE_PROJECT_DIR": str(main)}),
+        Case(STOP, dict(deep, cwd=str(main / "src")), ALLOW, "and the project's own, in the project",
+             env={"TEST_COMMAND": "test -f marker", "CLAUDE_PROJECT_DIR": str(main)}),
+        Case(STOP, dict(deep, cwd=str(tree)), ALLOW, "a checkout of another repo is not followed",
+             env={"TEST_COMMAND": "test -f marker", "CLAUDE_PROJECT_DIR": str(proj)}),
         Case(STOP, payload(), ALLOW, "tests pass -> allow", env={"TEST_COMMAND": "exit 0"}, setup=restore_test),
         Case(STOP, payload(), BLOCK, "tests fail -> block (TEST_COMMAND env var overrides the constant)", env={"TEST_COMMAND": "echo boom; exit 1"}),
         Case(STOP, payload(), BLOCK, "green only because the test file changed -> block", env={"TEST_COMMAND": "exit 0"}, setup=edit_test),
@@ -728,10 +752,19 @@ def deps_cases(scratch):
     root_env = {"CLAUDE_PROJECT_DIR": str(proj)}
     after_cd = dict(p("Edit", "app/api/routes.py", session="cd-" + sid), cwd=str(proj / "app"))
 
+    main, tree = with_worktree(scratch / "depsgit", {
+        "a.py": "a\n", "b.py": "b\n", ".claude/hooks/dependencies.json": json.dumps({"globs": {"a.py": ["b.py"]}})})
+    main_env = {"CLAUDE_PROJECT_DIR": str(main)}
+
+    def tree_read(where):
+        """A PostToolUse payload for a Read of b.py in one of the two checkouts."""
+        return dict(p("Read", "b.py", cwd=where, session="tree-" + sid), hook_event_name="PostToolUse")
+
     def read_in_parallel():
         """30 reads at once, one of them the dependency."""
         jobs = [after(many, f"app/f{n}.py") for n in range(29)] + [after(many)]
-        procs = [subprocess.Popen([sys.executable, str(HERE / DEPS)], stdin=subprocess.PIPE, text=True) for _ in jobs]
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}   # as in run_case
+        procs = [subprocess.Popen([sys.executable, str(HERE / DEPS)], stdin=subprocess.PIPE, text=True, env=env) for _ in jobs]
         for proc, job in zip(procs, jobs):
             proc.stdin.write(json.dumps(job))
             proc.stdin.close()
@@ -756,6 +789,10 @@ def deps_cases(scratch):
         Case(DEPS, p("Edit", "app/other.py"), ALLOW, "file with no declared deps"),
         Case(DEPS, p("Edit", "app/api/routes.py", cwd=noconf), ALLOW, "no config -> allow everything"),
         Case(DEPS, {"session_id": sid, "cwd": str(proj), "tool_name": "Edit", "tool_input": {"file_path": "C:\\other\\drive\\x.py"}}, ALLOW, "foreign absolute path does not crash"),
+        Case(DEPS, tree_read(main), ALLOW, "the project's copy is read", env=main_env),
+        Case(DEPS, p("Edit", "a.py", cwd=tree, session="tree-" + sid), BLOCK, "a worktree's copy has not been", env=main_env),
+        Case(DEPS, tree_read(tree), ALLOW, "now it has", env=main_env),
+        Case(DEPS, p("Edit", "a.py", cwd=tree, session="tree-" + sid), ALLOW, "and the edit goes through", env=main_env),
         Case(DEPS, "garbage", ALLOW, "malformed stdin -> fail open"),
     ]
 
@@ -849,6 +886,9 @@ def observer_cases(scratch):
         log("mysql -u root -phunter2 db", "mysql -p redacted", "mysql -u root", " db", gone=["hunter2"]),
         log("ls -u src:lib && mkdir -p a/b", "ordinary -p is left alone", "mkdir -p a/b"),
         log("", "MCP input is logged", "find me", tool_name="mcp__x__search", query="find me", api_key="hunter2", gone=["hunter2"]),
+        log("", "a cookie field is redacted", "https://x", tool_name="mcp__x__fetch", target="https://x",
+            headers={"Cookie": "sid=opaque1", "Set-Cookie": ["opaque2"]}, gone=["opaque"]),
+        log("curl -H 'Cookie: sid=opaque1; b=opaque2' https://x", "a cookie header is redacted", "https://x", gone=["opaque"]),
         Case(LOG, {"session_id": "t", "cwd": str(empty), "tool_name": "Bash", "tool_input": {"command": "after cd"}}, ALLOW,
              "after a cd, the log stays in the project folder", env={"CLAUDE_PROJECT_DIR": str(logproj)}, check=summary_is("after cd")),
         Case(START, {"session_id": "t", "cwd": str(gitproj)}, ALLOW, "first changed file named in full", check=names_alpha),

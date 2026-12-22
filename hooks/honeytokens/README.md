@@ -26,7 +26,8 @@ got in anyway.
 
 `PostToolBatch` is the closest local match to Anthropic's inference hook: it fires once the tools have run and
 "stops the agentic loop before the next model call". It also covers subagents: they share the session, so when a
-subagent trips, the parent is stopped too. The log names the tool call that tripped; it never writes the token.
+subagent trips, the parent is stopped too. The log names the tool and the call's id, which finds it in the transcript; it never
+writes the token or the tool's input.
 
 ## Set it up with your coding agent (easiest)
 
@@ -103,15 +104,17 @@ python setup_honeytokens.py --uninstall # undo everything
 It copies the hook to `~/.claude/hooks/`, writes 4 random fake keys to `~/.claude/honeytokens.txt` (never printed),
 appends a fake `[prod-backup]` profile to `~/.aws/credentials`, creates a new fake key file in `~/.ssh/`, and merges
 the three hook entries into your user `~/.claude/settings.json`. Every changed file gets a `.bak-honeytokens` copy
-first. It uses `uv run` for the hook if you have [uv](https://docs.astral.sh/uv/), plain Python otherwise (stdlib only).
+first. If you already have a `[prod-backup]` profile or a different `~/.claude/hooks/honeytokens.py`, it stops before
+changing anything. Uninstalling removes only a profile and key file that hold a fake key listed in `honeytokens.txt`, so
+keep that file until then. It uses `uv run` for the hook if you have [uv](https://docs.astral.sh/uv/), plain Python otherwise (stdlib only).
 
 To add more fakes later (a line in a project's env file, a fake hostname in `~/.ssh/config`), add a new random
 string to `~/.claude/honeytokens.txt` and plant the same string where you want it.
 
 **Test it:** in a NEW session, ask your agent to list the files in `~/.ssh`. It should stop with
 "HONEYTOKEN TRIPPED" and `~/.claude/honeytokens.log` gets a line. Start another session after (that one stays
-locked). Test suites: `python test_honeytokens.py` (the hook, 22 checks) and `python test_setup.py` (the setup,
-27 checks), no Claude Code needed.
+locked). Test suites: `python test_honeytokens.py` (the hook) and `python test_setup.py` (the
+setup), no Claude Code needed.
 
 ## Where NOT to plant them
 
