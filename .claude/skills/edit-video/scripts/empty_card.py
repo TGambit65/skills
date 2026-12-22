@@ -34,8 +34,11 @@ def main():
         W, H = 480, 270; k = 1920 / W
         cx0, cx1, cy0, cy1 = int(70 / k), int(1540 / k), int(140 / k), int(940 / k)
         px0, px1, py0, py1 = int(1609 / k), int(1878 / k), int(360 / k), int(719 / k)
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", v, "-vf", f"fps={fps},scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
-                         capture_output=True).stdout
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", v, "-vf", f"fps={fps},scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
+                       capture_output=True)
+    raw = r.stdout
+    if r.returncode or len(raw) < W * H:        # a file that did not decode is not a clean result
+        print(f"could not check {v}: {r.stderr.decode(errors='replace')[-400:] or 'no frames decoded'}", file=sys.stderr); sys.exit(2)
     fr = np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.float32)
     runs, cur = [], None
     label = "EMPTY BAND" if G else "EMPTY CARD"

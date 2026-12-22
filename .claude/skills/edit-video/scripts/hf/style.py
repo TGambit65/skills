@@ -99,6 +99,13 @@ CG.forEach(function(g,gi){{ var el=document.getElementById('cg'+gi);
   tl.set(el,{{opacity:0,visibility:'hidden'}},g.e); }});
 """
 
+def refresh(src, dst):
+    """Copy src over dst unless it is already that file. Not "if newer": rebuilding from an older cut must bring it back."""
+    if os.path.exists(dst):
+        a, b = os.stat(src), os.stat(dst)
+        if a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) < 0.001: return
+    shutil.copy2(src, dst)
+
 def page(d, cfg, tag, name, cap, extra_css, page_html, full_html, overlay_html, js, duration, tk=None):
     """Write <ws>/hf/<name>/ (index.html + face.mp4 + assets). Returns the project dir.
     tk (optional): the engine.Track, for the PIP bubble ring and the SCREEN track (screen.mp4) when the schedule used
@@ -107,14 +114,12 @@ def page(d, cfg, tag, name, cap, extra_css, page_html, full_html, overlay_html, 
     t = tokens(d); W, H = canvas(cfg)
     proj = os.path.join(d, "hf", name); os.makedirs(proj, exist_ok=True)
     src = os.path.join(d, "cut", f"clean_{tag}.mp4"); dst = os.path.join(proj, "face.mp4")
-    if not os.path.exists(dst) or os.path.getmtime(dst) < os.path.getmtime(src): shutil.copy2(src, dst)
+    refresh(src, dst)
     lay_css, lay_html = tk.layers() if tk is not None else ("", "")
     for nm, srcp in (getattr(tk, "assets", {}) or {}).items():      # screenshots registered with tk.asset (S.shot)
-        dstp = os.path.join(proj, nm)
-        if not os.path.exists(dstp) or os.path.getmtime(dstp) < os.path.getmtime(srcp): shutil.copy2(srcp, dstp)
+        refresh(srcp, os.path.join(proj, nm))
     if tk is not None and tk.used_screen:
-        ssrc = os.path.join(d, tk.screen_src) if not os.path.isabs(tk.screen_src) else tk.screen_src; sdst = os.path.join(proj, "screen.mp4")
-        if not os.path.exists(sdst) or os.path.getmtime(sdst) < os.path.getmtime(ssrc): shutil.copy2(ssrc, sdst)
+        ssrc = os.path.join(d, tk.screen_src) if not os.path.isabs(tk.screen_src) else tk.screen_src; refresh(ssrc, os.path.join(proj, "screen.mp4"))
     burn = cfg.get("captions", "burn") == "burn"
     grain(os.path.join(proj, "grain.png"))
     html = f"""<!doctype html><html><head><meta charset="utf-8"><style>{css(t, cfg)}{extra_css}{lay_css}</style>

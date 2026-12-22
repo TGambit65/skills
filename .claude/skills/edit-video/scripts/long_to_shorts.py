@@ -25,7 +25,7 @@ Then, per Short (each is its own workspace; see references/shorts-from-long.md):
   (hf/screenband.py shows the live screen in the graphics band), render, finalize.py, video_review.py per Short.
 The long-form workspace and its files are only read.
 """
-import json, os, subprocess, sys
+import glob, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 from common import load, probe, ws
@@ -62,6 +62,9 @@ def main():
     for name, val in shorts:
         sp = spans_of(val); fd = os.path.join(out, "src", name, "faces"); sd = os.path.join(out, "src", name, "screens")
         os.makedirs(fd, exist_ok=True); os.makedirs(sd, exist_ok=True)
+        # clips of an earlier run with more spans would be picked up by init_workspace.py and bring a dropped span back
+        for old in (glob.glob(os.path.join(glob.escape(fd), f"{glob.escape(name)}-face [0-9]*.mkv"))
+                    + glob.glob(os.path.join(glob.escape(sd), f"{glob.escape(name)}-screen [0-9]*.mkv"))): os.remove(old)
         total = 0.0
         for i, (t0, t1) in enumerate(sp, 1):
             seg = next((s for s in tl if s["out_start"] - 1e-3 <= t0 < s["out_end"]), tl[0])

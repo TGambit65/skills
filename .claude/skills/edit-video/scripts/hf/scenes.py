@@ -103,12 +103,16 @@ def rule(tk, sel, t, d=0.45):
     t = max(t, tk.ready)
     tk.add(f"tl.fromTo('{sel}',{{opacity:1,scaleX:0}},{{opacity:1,scaleX:1,duration:{d},ease:'power3.inOut',immediateRender:false}},{t:.3f});")
 
+def js(value):
+    """A value as a script literal. `</` is escaped, or text holding `</script>` would end the page's inline script."""
+    return json.dumps(value).replace("</", "<\\/")
+
 def typeon(tk, sel, text, t, cps=40):
     t = max(t, tk.ready)
     tk.add(f"tl.set('{sel}',{{opacity:1,textContent:''}},{t:.3f});")
     step = max(1, round(cps / 30))
     for i in range(step, len(text) + step, step):
-        tk.add(f"tl.set('{sel}',{{textContent:{json.dumps(text[:min(i, len(text))])}}},{t + i / cps:.3f});")
+        tk.add(f"tl.set('{sel}',{{textContent:{js(text[:min(i, len(text))])}}},{t + i / cps:.3f});")
 
 def drift(tk, sel, t0, t1, amt=1.018):
     return      # off: a sub-pixel creep renders as 1 px hops (see motion._cam)

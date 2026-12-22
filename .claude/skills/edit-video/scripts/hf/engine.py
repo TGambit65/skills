@@ -473,7 +473,7 @@ class Track:
         elif self.mode == "SPLIT":
             self.segments.append(("SPLIT", self.seg_start, t)); self.seg_start = t
             self.add(f"tl.set('#page .scene',{{opacity:0}},{t + FULL_IN:.3f});")
-        self.add(f"tl.set('#full .scene',{{opacity:0}},{t:.3f}); tl.set('#{scene}',{{opacity:1}},{t:.3f});"); self.shown.append((scene, t))
+        self.add(f"tl.set('#full .scene',{{opacity:0}},{t:.3f}); tl.set('#{scene}',{{opacity:1}},{t:.3f});"); self.shown.append((scene, t)); self.full_sid = scene
         self.ready = t + (FULL_IN * 0.8 if self.mode != "FULL" else 0)
         if self.mode != "FULL":
             # #fullbg starts transparent (the PIP panel fades it up itself): FULL must make it opaque, or the graphic

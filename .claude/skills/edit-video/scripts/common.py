@@ -179,17 +179,23 @@ def envelope(x, sr):
     """RMS level in dB, 20 ms window, 5 ms hop."""
     n = int(HOP * sr); win = int(0.02 * sr)
     fr = np.lib.stride_tricks.sliding_window_view(np.pad(x, (win // 2, win // 2)), win)[::n]
-    return 20 * np.log10(np.sqrt((fr.astype(np.float64) ** 2).mean(axis=1) + 1e-12) + 1e-9)
+    # in blocks of rows: squaring every window at once needed ~107 MB per minute of audio
+    ms = np.concatenate([(fr[i:i + 4096].astype(np.float64) ** 2).mean(axis=1) for i in range(0, len(fr), 4096)])
+    return 20 * np.log10(np.sqrt(ms + 1e-12) + 1e-9)
 
 def bands(x, sr):
     """Low band (100-900 Hz, voicing) and high band (2.5-8 kHz, fricatives) levels in dB on the 5 ms grid."""
-    from scipy.signal import stft
-    nper = int(0.03 * sr); hop = int(HOP * sr)
-    f, t, Z = stft(x, fs=sr, nperseg=nper, noverlap=nper - hop)
-    P = np.abs(Z) ** 2
-    lo = 10 * np.log10(P[(f >= 100) & (f <= 900)].sum(axis=0) + 1e-12)
-    hi = 10 * np.log10(P[(f >= 2500) & (f <= 8000)].sum(axis=0) + 1e-12)
-    return t, lo, hi
+    from scipy.signal import get_window
+    nper = int(0.03 * sr); hop = int(HOP * sr); win = get_window("hann", nper); f = np.fft.rfftfreq(nper, 1 / sr)
+    # the same numbers as scipy.signal.stft(x, sr, nperseg=nper, noverlap=nper - hop), a block of frames at a time and
+    # keeping only the two sums: the full spectrogram of a long recording does not fit in memory
+    y = np.pad(x, (nper // 2, nper // 2)); y = np.pad(y, (0, -(len(y) - nper) % hop))
+    fr = np.lib.stride_tricks.sliding_window_view(y, nper)[::hop]; lows, highs = [], []
+    for i in range(0, len(fr), 4096):
+        P = np.abs(np.fft.rfft(fr[i:i + 4096] * win, axis=1) / win.sum()) ** 2
+        lows.append(P[:, (f >= 100) & (f <= 900)].sum(axis=1)); highs.append(P[:, (f >= 2500) & (f <= 8000)].sum(axis=1))
+    t = np.arange(len(fr)) * hop / sr
+    return t, 10 * np.log10(np.concatenate(lows) + 1e-12), 10 * np.log10(np.concatenate(highs) + 1e-12)
 
 def read_wav(path):
     import soundfile as sf

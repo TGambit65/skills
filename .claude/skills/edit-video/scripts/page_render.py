@@ -64,12 +64,15 @@ JS_CLOCK = """() => {
       let t = vbase.get(v) + T / 1000; t = ((t % d) + d) % d;
       const fi = Math.min(Math.floor(t * fps), Math.floor(d * fps) - 1);
       if (v.__fi === fi) continue;             // same source frame as last time: nothing to do
-      v.__fi = fi;
-      waits.push(new Promise(r => {
-        let done = false; const fin = () => { if (!done) { done = true; r(); } };
+      waits.push(new Promise((r, fail) => {    // the frame is recorded only once the seek has finished
+        let done = false; const fin = () => { if (!done) { done = true; v.__fi = fi; r(); } };
         if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => fin());
         else v.addEventListener('seeked', fin, { once: true });
-        setTimeout(fin, 1500);
+        // an off-screen video may never report a frame, so a finished seek is enough; one still running is waited for
+        const t0 = performance.now(), poll = () => { if (done) return; if (!v.seeking) return fin();
+          if (performance.now() - t0 > 15000) { done = true; return fail(new Error('video seek did not finish: ' + v.currentSrc)); }
+          setTimeout(poll, 100); };
+        setTimeout(poll, 1500);
       }));
       v.currentTime = (fi + 0.5) / fps;        // middle of the source frame: no boundary ambiguity
     }
@@ -127,6 +130,10 @@ class Site:
 
     def click(self, text):
         self.pg.get_by_text(text, exact=True).first.evaluate("e => (e.closest('button') || e).click()")
+
+    def tick(self, y, T):
+        """Move the page to scroll y and page time T without capturing it."""
+        self.pg.evaluate("([T, Y]) => window.__clk(T, Y)", [T * 1000, round(y)])
 
     def frame(self, y, T, zoom=None):
         """Render one frame: scroll y (page px), page time T (s), zoom=(cx, cy, s) in viewport px."""
@@ -211,6 +218,8 @@ def render(writer, site, t0, t1, cam, actions=(), clock0=0.0, log=None):
             if hit:
                 PREVIEW_DIR.mkdir(exist_ok=True)
                 site.frame(y, clock0 + (t - t0), z).save(PREVIEW_DIR / f"p_{hit[0]:06.2f}.png")
+            elif t < max(PREVIEW):             # an animation starts at the tick that first sees it, so none may be skipped
+                site.tick(y, clock0 + (t - t0))
             continue
         writer.put(site.frame(y, clock0 + (t - t0), z))
         if (k - n0) % 600 == 0:

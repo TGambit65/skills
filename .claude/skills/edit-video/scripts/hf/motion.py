@@ -161,7 +161,7 @@ def counter(tk, sid, box, start, end, label_from, label_to, t_from, t_to, t0, pr
         v = round(start + (end - start) * (1 - (1 - i / steps) ** 2))
         tk.add(f"tl.set('#{sid}n',{{textContent:'{v}'}},{t_to + i * 1.1 / steps:.3f});")
     tk.add(f"tl.to('#{sid}f',{{scaleX:1,duration:1.1,ease:'power2.out'}},{t_to:.3f});")
-    tk.add(f"tl.to('#{sid}l',{{opacity:0,duration:0.15}},{t_to:.3f});tl.set('#{sid}l',{{textContent:'{label_to}'}},{t_to + 0.16:.3f});"
+    tk.add(f"tl.to('#{sid}l',{{opacity:0,duration:0.15}},{t_to:.3f});tl.set('#{sid}l',{{textContent:{S.js(label_to)}}},{t_to + 0.16:.3f});"
            f"tl.to('#{sid}l',{{opacity:1,duration:0.25}},{t_to + 0.17:.3f});")
     _cam(tk, sid, t0, t_end or t_to + 3)
     return _wrap(sid, "".join(out), x + w / 2, y + h / 2)

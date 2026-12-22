@@ -5,7 +5,7 @@ uv run --project $S python $S/flicker_check.py <video> [--crop x:y:w:h] [--thr 8
 A pixel "reverses" at frame t when it moves up then down (or down then up) by at least --thr of 255 on both steps.
 A flickering pixel reverses again and again; one reversal is just a dissolve or an object passing, so the score is the
 share of pixels with at least --n reversals inside the last --win frames. Reports each second's worst frame and fails when
-any frame exceeds --limit. Measure a known flickering render first when you change a setting: a check that never fails proves nothing.
+any frame exceeds --limit (exit 1); exit 2 means the video could not be measured. Measure a known flickering render first when you change a setting: a check that never fails proves nothing.
 """
 import argparse, subprocess, sys
 import numpy as np
@@ -43,7 +43,9 @@ while True:
         scores.append(float((acc >= a.n).mean()))
     prev, cur = cur, f
 p.wait()
-s = np.array(scores) if scores else np.zeros(1); t0 = a.ss or 0.0
+if p.returncode or not scores:      # a bad --crop or an --ss past the end is not a clean result
+    print(f"could not check {a.video}: ffmpeg exit {p.returncode}, {len(means)} frames read (at least 3 are needed)", file=sys.stderr); sys.exit(2)
+s = np.array(scores); t0 = a.ss or 0.0
 secs = {}
 for i, v in enumerate(s):
     k = int(t0 + (i + 1) / fps); secs[k] = max(secs.get(k, 0.0), float(v))

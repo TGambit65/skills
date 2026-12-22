@@ -190,16 +190,17 @@ def main():
     ext = os.path.splitext(dst)[1]; tmpdst = dst + ".tmp" + ext
     acodec = ["-c:a", "flac"] if ext.lower() == ".mkv" else ["-c:a", "aac", "-b:a", "320k"]
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-i", nw, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *acodec, tmpdst], check=True)
+    # transcribe before anything is published: a failure here used to leave config.json on the new clip with the old words
+    a16 = os.path.join(tmp, "new_16k.wav"); write_wav(pcm(tmpdst, sr=16000), a16, sr=16000)
+    segs, _ = asr.transcribe(a16, language=cfg.get("language", "en"), word_timestamps=True, beam_size=5)
+    W = load(d, "words.json") or {}
+    W[key] = [{"w": w.word.strip(), "s": round(w.start, 3), "e": round(w.end, 3), "p": round(w.probability, 3)} for s_ in segs for w in (s_.words or [])]
     os.replace(tmpdst, dst)
     c["fixed_from"] = orig; c["path"] = dst
     cfg.setdefault("voice_fixes", []).append({"clip": key, "span": [round(t0, 3), round(t1, 3)], "from": old, "to": new_text,
                                               "model": model, "match": round(sim, 2), "tempo": round(ratio, 3)})
-    save(cfg, d, "config.json")
-    wav(dst, os.path.join(d, "audio", f"{key}_48k.wav")); a16 = wav(dst, os.path.join(d, "audio", f"{key}_16k.wav"), sr=16000)
-    W = load(d, "words.json") or {}
-    segs, _ = asr.transcribe(a16, language=cfg.get("language", "en"), word_timestamps=True, beam_size=5)
-    W[key] = [{"w": w.word.strip(), "s": round(w.start, 3), "e": round(w.end, 3), "p": round(w.probability, 3)} for s_ in segs for w in (s_.words or [])]
-    save(W, d, "words.json")
+    save(W, d, "words.json"); save(cfg, d, "config.json")
+    wav(dst, os.path.join(d, "audio", f"{key}_48k.wav")); wav(dst, os.path.join(d, "audio", f"{key}_16k.wav"), sr=16000)
     print(f"-> {dst}  (config.json now points {key} here; words refreshed). Re-run cutpoints.py and assemble.py.")
     print(f"   listen to {key} around {t0:.1f} s before shipping it, and keep an export with the original voice.")
 

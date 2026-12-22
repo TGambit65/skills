@@ -57,7 +57,7 @@ def _stamp(f):
 
 def _is_pushed(f):
     m = f[:-4] + ".pushed"
-    return os.path.exists(m) and open(m).read().strip() == _stamp(f)
+    return os.path.exists(m) and _stamp(f) in open(m).read().splitlines()
 
 
 def render_push(d, cfg, tag, dur, whoosh, peak, db, load):
@@ -113,12 +113,20 @@ def render_push(d, cfg, tag, dur, whoosh, peak, db, load):
         ms = int(round((c - peak) * 1000)); f.append(f"[s{j}]adelay={ms}|{ms}[sd{j}]")
     f.append("[0:a]aformat=channel_layouts=stereo[sp];[sp]" + "".join(f"[sd{j}]" for j in range(len(wins))) +
              f"amix=inputs={len(wins) + 1}:duration=first:normalize=0,alimiter=limit=0.84:level=false:latency=1[aout]")
-    out = os.path.join(d, "cut", f"transitions_{tag}.mp4")
+    # Encode beside the target and swap it in when complete: an interrupted run used to leave a partial file with no marker,
+    # which the next run took for a fresh composite and moved over the kept one.
+    out = os.path.join(d, "cut", f"transitions_{tag}.mp4"); part = out[:-4] + ".part.mp4"; mark = out[:-4] + ".pushed"
     r = subprocess.run(cmd + ["-filter_complex", ";".join(f), "-map", "[vout]", "-map", "[aout]", "-c:v", "libx264", "-crf", "16",
                               "-preset", "medium", "-pix_fmt", "yuv420p", "-r", str(fps), "-c:a", "aac", "-b:a", "192k",
-                              "-movflags", "+faststart", out], capture_output=True, text=True, cwd=d)
-    if r.returncode: sys.exit(r.stderr[-2000:])
-    open(out[:-4] + ".pushed", "w").write(_stamp(out))      # marks this file as pushed: never used as a composite
+                              "-movflags", "+faststart", part], capture_output=True, text=True, cwd=d)
+    if r.returncode:
+        if os.path.exists(part): os.remove(part)
+        sys.exit(r.stderr[-2000:])
+    # the marker says "pushed: never use as a composite". It names the old and the new file across the swap, so a stop at
+    # any point leaves whichever file is there correctly marked.
+    was = _stamp(out) if os.path.exists(out) and _is_pushed(out) else ""
+    with open(mark, "w") as f_: f_.write(f"{_stamp(part)}\n{was}")
+    os.replace(part, out)
     print(f"{len(wins)} pushes -> {out} ({_dur(out):.3f}s, source {total:.3f}s). No room tone, no held face: transition "
           f"joins keep plain-cut tails. Check: frames across each push (review.py) and the joins' audio (validate_cut.py).")
     return out
