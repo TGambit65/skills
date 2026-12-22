@@ -149,7 +149,7 @@ def main():
         if font: shutil.copy(font, p(d, "cut", "_card_font.ttf"))
         alpha = f"if(lt(t,{t0 + 0.25:.3f}),(t-{t0:.3f})/0.25,if(gt(t,{t1 - 0.2:.3f}),({t1:.3f}-t)/0.2,1))"
         size = int(H * 0.030)
-        f.append(f"[{last}]drawtext=fontfile=cut/_card_font.ttf:textfile=cut/_card.txt:fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.85:"
+        f.append(f"[{last}]drawtext=fontfile=cut/_card_font.ttf:textfile=cut/_card.txt:expansion=none:fontsize={size}:fontcolor=white:box=1:boxcolor=black@0.85:"
                  f"boxborderw={int(size * 0.55)}:x=({cx - r - 20}-text_w)/2:y=h-text_h-{int(H * 0.075)}:alpha='{alpha}':enable='between(t,{t0:.3f},{t1:.3f})'[b3]")
         last = "b3"; print(f"card '{card}' {t0:.2f} -> {t1:.2f}")
     f.append(f"[{last}]format=yuv420p[vout]")

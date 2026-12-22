@@ -15,12 +15,12 @@ Tail : (1) voiced end: walk forward from the last word through low-band (voicing
 Writes <ws>/cuts.json and prints one line per segment. Apply manual decisions in <ws>/overrides.json:
   {"drop": ["c03_s02"], "in": {"c04_s01": 1.20}, "out": {...}, "video_out": {"c02_s01": 11.19}}
 """
-import os, re, subprocess, sys
+import os, subprocess, sys
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import HOP, asr_model, bands, envelope, load, p, read_wav, save, wav, ws
+from common import HOP, asr_model, bands, envelope, load, p, plain, read_wav, save, wav, ws
 
 PRE = 0.10        # lead-in before the first sound: enough that the first consonant is not clipped
 HEAD_CAP = 0.25   # never start more than this before Whisper's first word (drops inhales)
@@ -32,7 +32,7 @@ SIL_PAD = 0.20    # natural silence kept after the last word (target join pause 
 MIN_TAIL = 0.06   # always keep at least this after the robust end (word decay)
 JOIN_MAX = 0.25   # pause budget per join (tail pad + next head lead-in); above ~0.4 s heard reads as dead air
 
-norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+norm = lambda s: plain(s, keep="")
 PHANTOM = {"thankyou", "thanks", "thanksforwatching", "thankyouforwatching", "thankyouverymuch", "bye", "you"}
 
 def segments_for(cfg, words, max_pause, split_clips):
@@ -51,6 +51,18 @@ def segments_for(cfg, words, max_pause, split_clips):
                          "lo_lim": 0.0 if i == 0 else groups[i - 1][-1]["e"] + 0.05,
                          "hi_lim": c["dur"] if i == len(groups) - 1 else groups[i + 1][0]["s"] - 0.05})
     return segs
+
+def kept_parts(lo, hi, cuts):
+    """The (in, out) parts of [lo, hi] left after removing `cuts`. Splices are clamped to the segment and overlapping ones
+    merged: one that starts before the in point, or overlaps another, used to write a part with a negative length."""
+    parts, at = [], lo
+    for a, b in sorted(cuts):
+        a, b = max(a, lo), min(b, hi)
+        if b <= a: continue                                # outside the segment, or an empty range
+        if a > at: parts.append((at, a))
+        at = max(at, b)
+    if hi > at: parts.append((at, hi))
+    return parts
 
 def c_dur(cfg, k):
     return next(c["dur"] for c in cfg["clips"] if c["key"] == k)
@@ -206,15 +218,15 @@ def main():
     for s in segs:
         cuts = sorted(ov.get("splice", {}).get(s["key"], []))
         if not cuts: out_segs.append(s); continue
-        edges = [s["in"]] + [x for a_b in cuts for x in a_b] + [s["out"]]
-        for j in range(0, len(edges), 2):
-            a, b = edges[j], edges[j + 1]
-            part = dict(s, key=s["key"] + ("" if j == 0 else chr(ord("a") + j // 2)), words=[w for w in s["words"] if a - 0.05 <= w["s"] < b])
+        parts = kept_parts(s["in"], s["out"], cuts)
+        if not parts: sys.exit(f"splices {cuts} remove all of {s['key']} ({s['in']}-{s['out']}): use \"drop\" for that")
+        for j, (a, b) in enumerate(parts):
+            part = dict(s, key=s["key"] + ("" if j == 0 else chr(ord("a") + j)), words=[w for w in s["words"] if a - 0.05 <= w["s"] < b])
             part["text"] = " ".join(w["w"] for w in part["words"])
-            if j > 0: part.update(**{"in": a, "onset": a})
-            if j < len(edges) - 2: part.update(out=b, end=b, v_end=b, decay_end=b)
+            if a > s["in"]: part.update(**{"in": a, "onset": a})
+            if b < s["out"]: part.update(out=b, end=b, v_end=b, decay_end=b)
             out_segs.append(part)
-        print(f"spliced {s['key']} at {cuts} -> {len(edges) // 2} parts")
+        print(f"spliced {s['key']} at {cuts} -> {len(parts)} parts")
     # in/out set on a splice PART (c02_s01b, the key the FINAL table prints) only exists now: apply it here, or it was
     # starred in the table and silently ignored. An override on the base key still sets the whole segment's ends above.
     for s in out_segs:
@@ -222,6 +234,8 @@ def main():
         if s["key"] in ov.get("in", {}): s["in"] = s["onset"] = ov["in"][s["key"]]
         if s["key"] in ov.get("out", {}): s["out"] = ov["out"][s["key"]]
     segs = out_segs
+    bad = [s["key"] for s in segs if s["out"] <= s["in"]]
+    if bad: sys.exit(f"out point at or before the in point: {', '.join(bad)}. Check \"in\", \"out\" and \"splice\" in overrides.json")
     # ---- retakes: a segment that restarts the same words as one of the next three is almost always a flubbed take.
     # Reported, never dropped automatically: read both and put the loser in overrides.json "drop" (usually the earlier).
     import difflib

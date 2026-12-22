@@ -54,7 +54,7 @@ specifics from the repo (see *Detecting the specifics*), never assume a stack.
   set, the `HEAD branch:` line of `git remote show origin`; no remote at all → the current branch.
 - **Install command** — from the lockfile/manifest present: `uv.lock`/`pyproject.toml` → `uv sync`; `poetry.lock`
   → `poetry install`; `requirements.txt` → `pip install -r requirements.txt`; `package-lock.json` → `npm ci`;
-  `pnpm-lock.yaml` → `pnpm install`; `yarn.lock` → `yarn`; `bun.lockb` → `bun install`; `Cargo.toml` →
+  `pnpm-lock.yaml` → `pnpm install`; `yarn.lock` → `yarn`; `bun.lock` or `bun.lockb` → `bun install`; `Cargo.toml` →
   `cargo build`; `go.mod` → `go mod download`; `Gemfile` → `bundle install`; `composer.json` → `composer install`.
   Several present → monorepo; install each in its own package dir.
 - **Env/config files to copy** — intersect the repo's ignored, untracked files with common secret/config patterns:

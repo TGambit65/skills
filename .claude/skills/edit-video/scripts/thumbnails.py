@@ -1,14 +1,14 @@
 """Thumbnail concepts from several image models at once, from one brief, with the cost of every image.
-Full pipeline only (OpenRouter image generation). The agent reads the results itself and picks with the user.
+Full pipeline only (OpenRouter image generation): refuses unless full mode is on or --allow-upload is passed. The agent reads the results itself and picks with the user.
 
-Usage: python thumbnails.py <ws> "<brief>" [--face <photo>] [--models a,b,c] [--n 1] [--tag t1]
+Usage: python thumbnails.py <ws> "<brief>" [--face <photo>] [--models a,b,c] [--n 1] [--tag t1] [--allow-upload]
 
 - brief: what the thumbnail shows and the exact words on it, e.g. 'Me pointing at a film strip being cut by a robot
   arm. Text, exactly: "IT EDITS MY VIDEOS"'. Exact wording goes in quotes; models add taglines nobody asked for.
 - --face: a photo of the speaker to keep their likeness (default: a frame from the middle of the first clip).
   Models that take image input get it as a reference; the others get the brief alone (said in the output).
 - --models: default config.json openrouter.images. `python openrouter.py models image` lists the catalog.
-- Writes thumbs/<tag>/<model>_<i>.png, a labelled grid thumbs/<tag>/grid.png (model and cost under each) and a
+- Writes thumbs/<tag>/<model>_<i>.png (numbers go on from what is there, so a paid image is never replaced), a labelled grid thumbs/<tag>/grid.png (model and cost under each) and a
   phone-size grid thumbs/<tag>/grid_phone.png (each concept at 246x138, how most people first see it).
 """
 import base64, json, os, re, subprocess, sys
@@ -22,10 +22,16 @@ STYLE = ("A YouTube thumbnail, 16:9, bold and simple: one clear subject, high co
          "Any text in the image must be exactly the words given in quotes, spelled exactly, nothing added. ")
 
 
+def next_number(folder, slug):
+    """One past the highest <slug>_<number>.* already in the folder, whatever its type."""
+    used = [re.fullmatch(re.escape(slug) + r"_(\d+)\.\w+", f) for f in os.listdir(folder)]
+    return max([int(m.group(1)) for m in used if m], default=0) + 1
+
+
 def main():
     a = sys.argv
     if len(a) < 3 or a[1] in ("-h", "--help"): sys.exit(__doc__)
-    d, cfg = ws(); brief = a[2]
+    d, cfg = ws(); openrouter.may_upload(cfg, "the brief and a picture of the speaker's face"); brief = a[2]
     models = a[a.index("--models") + 1].split(",") if "--models" in a else openrouter.settings(cfg)["images"]
     n = int(a[a.index("--n") + 1]) if "--n" in a else 1
     tag = a[a.index("--tag") + 1] if "--tag" in a else "t1"
@@ -50,9 +56,10 @@ def main():
         except RuntimeError as e:
             return model, [], None, str(e)[:200]
         files = []
-        for i, img in enumerate(j.get("data", [])):
+        slug = re.sub(r"[^a-z0-9]+", "-", model.lower())
+        for img in j.get("data", []):
             ext = (img.get("media_type") or "image/png").split("/")[-1].replace("jpeg", "jpg")
-            f = os.path.join(out, f"{re.sub(r'[^a-z0-9]+', '-', model.lower())}_{i + 1}.{ext}")
+            f = os.path.join(out, f"{slug}_{next_number(out, slug)}.{ext}")
             open(f, "wb").write(base64.b64decode(img["b64_json"])); files.append(f)
         return model, files, (j.get("usage") or {}).get("cost"), ""
 

@@ -104,7 +104,7 @@ wipe, applied where it belongs:
 ```
 transitions.py <ws> detect                     # compares the SCREEN files at every join (lag-shifted)
 transitions.py <ws> room                       # then assemble.py <ws> --no-punch --level --screen <folder> --tag a2
-transitions.py <ws> render --tag a2 > <ws>/transitions_a2.log
+transitions.py <ws> render --kind smoothleft --tag a2 > <ws>/transitions_a2.log
 screen_bubble.py <ws> --tag a2 --panel         # uses the wiped cuts, writes cut/transitions_a2.mp4
 wipe_bubbles.py <ws> a2                        # face crop + whole-frame thumbnail across every wipe
 ```

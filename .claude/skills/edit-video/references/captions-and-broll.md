@@ -198,8 +198,10 @@ tk.face(at("in front of you", end=True) + 0.3)                      # back to th
 
 ## Render facts
 
-- `render.py` runs `npx hyperframes lint`, `inspect` and `render`. Pin the renderer for a project in progress with
-  `HYPERFRAMES_VERSION=<version>`: a release published mid-project can fail to install or render differently.
+- `render.py` runs `npx hyperframes lint`, `inspect` and `render`. It uses the one HyperFrames version named in
+  `render.py`; `HYPERFRAMES_VERSION=<version>` picks another. Never the latest by default: a release published
+  mid-project can fail to install or render differently.
+- Scene text is text: `<`, `>` and `&` show as typed. Only a `title_html` argument takes HTML.
 - Draft renders run roughly 2.5-3.5x real time at 1080p60 on a fast desktop; measure your own on the first render.
   `--fps 6` gives a review preview of a long page at a tenth of the frames.
 - Pages longer than `--chunk-secs` (240) render in chunks; one huge job can stall near the end. `--only 0,2`

@@ -32,7 +32,10 @@ cd "$ROOT"
 . "$ROOT/factory/config.sh"
 
 INTERVAL_MIN="${FACTORY_INTERVAL_MINUTES:-30}"
-TASK_NAME="${FACTORY_TASK_NAME:-dark-factory-$(basename "$ROOT")}"
+# Goes into a cron line and a task name, so only characters that mean nothing in either.
+TASK_NAME="$(printf '%s' "$FACTORY_TASK_NAME" | tr -c 'A-Za-z0-9._-' '-')"
+# What this script named the task before the path hash was added to it.
+OLD_NAME="dark-factory-$(basename "$ROOT")"
 LOGFILE="$ROOT/factory-orchestrator.log"
 ACTION="${1:---status}"
 
@@ -43,9 +46,47 @@ case "$(uname -s 2>/dev/null || echo Windows)" in
   *)        PLATFORM=unknown ;;
 esac
 
-CRON_LINE="*/$INTERVAL_MIN * * * * cd $ROOT && bash factory/orchestrator.sh >> $LOGFILE 2>&1  # $TASK_NAME"
-
 say() { printf '%s\n' "$*"; }
+
+# Only installing needs a valid interval: --status and --remove have to work with a wrong one too.
+require_interval() {
+  case "$INTERVAL_MIN" in
+    ''|*[!0-9]*|0*) say "REFUSING: FACTORY_INTERVAL_MINUTES is '$INTERVAL_MIN'; expected a whole number of minutes"; exit 1 ;;
+  esac
+}
+
+# Sets CRON_LINE. A minute field stops at 59, so `*/90` is not "every 90 minutes" - cron
+# rejects it, or runs it once an hour, depending on the cron.
+set_cron_line() {
+  local when
+  require_interval
+  if   [ "$INTERVAL_MIN" -lt 60 ];   then when="*/$INTERVAL_MIN * * * *"
+  elif [ "$INTERVAL_MIN" -eq 60 ];   then when="0 * * * *"
+  elif [ "$INTERVAL_MIN" -eq 1440 ]; then when="0 0 * * *"
+  elif [ "$INTERVAL_MIN" -lt 1440 ] && [ $((INTERVAL_MIN % 60)) -eq 0 ]; then
+    when="0 */$((INTERVAL_MIN / 60)) * * *"
+  else
+    say "REFUSING: FACTORY_INTERVAL_MINUTES=$INTERVAL_MIN. Use 1 to 59, or whole hours up to 1440 (one day)."
+    exit 1
+  fi
+  CRON_LINE="$when cd $(cron_quote "$ROOT") && bash factory/orchestrator.sh >> $(cron_quote "$LOGFILE") 2>&1  # $TASK_NAME"
+}
+
+# Quoted for the shell cron runs, then `%` escaped for cron itself, which otherwise turns it
+# into a line break and cuts the command short there.
+cron_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" | sed 's/%/\\%/g'; }
+
+# Prints this repository's cron entries (`mine`) or everything else (`others`). An entry is
+# ours when its trailing comment IS our name. Matching the name anywhere in the line also hit
+# `dark-factory-app2` while looking for `dark-factory-app`, and removed it. An entry under
+# the old name has to name this checkout too.
+cron_entries() {
+  crontab -l 2>/dev/null | want="$1" name="  # $TASK_NAME" old="  # $OLD_NAME" root="cd $ROOT &&" awk '
+    function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
+    { l = $0; w = ENVIRON["want"]
+      m = ends(l, ENVIRON["name"]) || (ends(l, ENVIRON["old"]) && index(l, ENVIRON["root"]))
+      if ((w == "mine") == (m ? 1 : 0)) print }' || true
+}
 
 # =============================================================================
 # THE REFUSAL. Read this before removing it.
@@ -76,13 +117,14 @@ require_dial() {
 }
 
 status_linux_macos() {
-  if crontab -l 2>/dev/null | grep -qF "$TASK_NAME"; then
+  local mine; mine="$(cron_entries mine)"
+  if [ -n "$mine" ]; then
     say "ARMED (cron):"
-    crontab -l 2>/dev/null | grep -F "$TASK_NAME" | sed 's/^/    /'
+    printf '%s\n' "$mine" | sed 's/^/    /'
   else
     say "NOT ARMED - no cron entry named $TASK_NAME"
   fi
-  if command -v systemctl >/dev/null 2>&1 && systemctl list-timers 2>/dev/null | grep -q "$TASK_NAME"; then
+  if command -v systemctl >/dev/null 2>&1 && systemctl list-timers 2>/dev/null | grep -qF " $TASK_NAME.timer"; then
     say "ARMED (systemd timer): $TASK_NAME.timer"
   fi
 }
@@ -98,12 +140,17 @@ status_windows() {
 
 install_linux_macos() {
   require_dial
-  if crontab -l 2>/dev/null | grep -qF "$TASK_NAME"; then
+  set_cron_line
+  if [ -n "$(cron_entries mine)" ]; then
     say "already armed; removing the old entry first"
     remove_linux_macos
   fi
-  { crontab -l 2>/dev/null || true; printf '%s\n' "$CRON_LINE"; } | crontab -
+  local others; others="$(cron_entries others)"
+  { [ -z "$others" ] || printf '%s\n' "$others"; printf '%s\n' "$CRON_LINE"; } | crontab -
   say "ARMED: every $INTERVAL_MIN minutes"
+  if [ "$INTERVAL_MIN" -lt 60 ] && [ $((60 % INTERVAL_MIN)) -ne 0 ]; then
+    say "  (cron restarts the count every hour, so the last gap in each hour is shorter)"
+  fi
   say "  $CRON_LINE"
   say ""
   say "Log:  $LOGFILE"
@@ -111,12 +158,20 @@ install_linux_macos() {
 }
 
 remove_linux_macos() {
-  crontab -l 2>/dev/null | grep -vF "$TASK_NAME" | crontab - || true
+  # Read in full before writing: `crontab -` in the same pipeline can replace the table
+  # while it is still being read.
+  local others; others="$(cron_entries others)"
+  if [ -n "$others" ]; then printf '%s\n' "$others" | crontab -; else printf '' | crontab -; fi
   say "DISARMED: cron entry $TASK_NAME removed"
 }
 
 install_windows() {
   require_dial
+  require_interval
+  if [ "$INTERVAL_MIN" -gt 1439 ]; then
+    say "REFUSING: FACTORY_INTERVAL_MINUTES=$INTERVAL_MIN. schtasks takes 1 to 1439 minutes."
+    exit 1
+  fi
   # A LAUNCHER FILE, not an inline command, and this is not tidiness.
   #
   # `schtasks /TR` is capped at 261 characters. An inline `bash -lc "cd <root> && ..."`
@@ -183,7 +238,7 @@ case "$ACTION" in
     case "$PLATFORM" in
       linux|macos) install_linux_macos ;;
       windows)     install_windows ;;
-      *) say "unknown platform. The line to schedule is:"; say "  $CRON_LINE"; exit 1 ;;
+      *) set_cron_line; say "unknown platform. The line to schedule is:"; say "  $CRON_LINE"; exit 1 ;;
     esac
     ;;
   --remove)

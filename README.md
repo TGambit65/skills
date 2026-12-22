@@ -1,5 +1,11 @@
 # Cole's AI Skills
 
+> **This is TGambit65's fork of [coleam00/skills](https://github.com/coleam00/skills).** Every command on this page
+> installs this fork, not the original. It carries all of upstream through plugin 1.13.1, plus an adversarial review of
+> every skill it had at plugin 1.5 ([record](docs/adversarial-review.md)), hardened hooks with a regression corpus, a cross-skill
+> contract checker, and the `second-brain-fix` skill. The skills and the words below are Cole Medin's unless a commit
+> says otherwise; the license is his MIT license, unchanged.
+
 The skills I actually use to build software with coding agents. Straight out of my `.claude/skills/` folder.
 
 ## What this is
@@ -27,17 +33,27 @@ edit. That's the point: read them, take the ones that fit how you work, rewrite 
 Run these two commands inside Claude Code:
 
 ```
-/plugin marketplace add coleam00/skills
-/plugin install skills@cole-medin
+/plugin marketplace add TGambit65/skills
+/plugin install skills@tgambit65
 ```
 
-That's it. All 40 skills, managed and read-only. To pick up a new version, refresh the marketplace and then update
+That's it. All 42 skills, managed and read-only. To pick up a new version, refresh the marketplace and then update
 the plugin from a terminal, and restart Claude Code: refreshing the marketplace alone leaves the installed copy as it
 was.
 
 ```
-claude plugin marketplace update cole-medin
-claude plugin update skills@cole-medin
+claude plugin marketplace update tgambit65
+claude plugin update skills@tgambit65
+```
+
+If you added this fork before plugin 1.11.2, Claude Code has it registered under the old marketplace name, `cole-medin`,
+and the two commands above cannot find it. Replace that registration once, then restart Claude Code. Removing a
+marketplace also uninstalls the plugins that came from it, so the last command puts `skills` back:
+
+```
+claude plugin marketplace remove cole-medin
+claude plugin marketplace add TGambit65/skills
+claude plugin install skills@tgambit65
 ```
 
 Plugin skills are namespaced, so you invoke them as `/skills:piv-implement`.
@@ -55,7 +71,7 @@ skill: see [Make them yours](#make-them-yours).
 > on their own. If yours doesn't, pass the HTTPS URL directly, which needs no key:
 >
 > ```
-> /plugin marketplace add https://github.com/coleam00/skills.git
+> /plugin marketplace add https://github.com/TGambit65/skills.git
 > ```
 >
 > Setting `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` in your environment makes the shorthand use HTTPS permanently.
@@ -63,9 +79,9 @@ skill: see [Make them yours](#make-them-yours).
 ### As editable files, in any agent
 
 ```bash
-npx skills add coleam00/skills                             # everything
-npx skills add coleam00/skills --list                      # see what's here first
-npx skills add coleam00/skills --skill piv-plan-implementation piv-implement piv-validate
+npx skills add TGambit65/skills                             # everything
+npx skills add TGambit65/skills --list                      # see what's here first
+npx skills add TGambit65/skills --skill piv-plan-implementation piv-implement piv-validate
 ```
 
 Add `-g` to install globally (`~/.claude/skills/`) instead of into the current project. This route writes real
@@ -77,7 +93,7 @@ reaching for.
 They're only markdown files:
 
 ```bash
-git clone https://github.com/coleam00/skills.git
+git clone https://github.com/TGambit65/skills.git
 cp -r skills/.claude/skills/piv-implement your-project/.claude/skills/
 ```
 
@@ -85,7 +101,7 @@ cp -r skills/.claude/skills/piv-implement your-project/.claude/skills/
 
 This works fine too:
 
-> Clone https://github.com/coleam00/skills, look at the skills in `.claude/skills/`, and copy the ones
+> Clone https://github.com/TGambit65/skills, look at the skills in `.claude/skills/`, and copy the ones
 > that fit this project into my `.claude/skills/` folder. Tell me which ones you picked and why.
 
 For the last two, restart your session (or run `/skills`) and they'll show up.
@@ -105,6 +121,7 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 | Skill | What it does |
 |---|---|
 | `plan-create-prd` | Interviews you into a problem-first PRD. Intent, never engineering decisions |
+| `one-problem-prd` | Focuses the next release on ONE problem for ONE user, with how you'll measure success in production, at the top of the PRD. Starts from a brain dump, an existing app, or a PRD that needs priorities. Everything else goes under Later |
 | `plan-architecture` | A working session on *how* to build it: stack, data shape, trade-offs, risks |
 | `plan-with-priorities` | Elicits what matters before recommending options, with small spikes and explicit tradeoffs |
 | `piv-slice-epic` | Slices an epic plus its architecture into PIV-sized tickets with a dependency graph |
@@ -172,6 +189,12 @@ For the last two, restart your session (or run `/skills`) and they'll show up.
 |---|---|
 | `agent-config-audit` | Read-only audit of everything a repo's agent config can run on its own: Claude Code hooks and helpers, MCP servers, Codex, Cursor and Gemini CLI config, VS Code folder-open tasks, allow rules, auto-approval and plugin sources. Also checks dependencies (missing lockfiles, known-poisoned releases, code-running `.pth` files), secrets saved in `settings.local.json` or pasted into stored Claude Code and Codex conversations, and known-bad editor extensions. Flags downloads piped to a shell, encoded commands, `ANTHROPIC_BASE_URL` overrides, unpinned MCP packages and secrets in config, explains each in plain words with the fix, and never prints a secret. Point it at a repo before you open it, or at your whole code folder |
 
+**Evals: measure the experience, not just the reply**
+
+| Skill | What it does |
+|---|---|
+| `agent-experience` | Reads every whole conversation your agent had and sorts each into confirmed success, success with a grind, or failure, by what the user wanted and by agent version. Claude labels, a script counts. Works with any eval or tracing platform (a Langfuse exporter is included). The first run sets it up for your agent and rewrites the skill; `examples/northbound-gear/` shows a finished one |
+
 **Tools**
 
 | Skill | What it does |
@@ -191,8 +214,8 @@ The `npx skills` CLI installs to 75+ agents (Codex, Cursor, Copilot, Cline, Wind
 rest) into whatever directory each one expects:
 
 ```bash
-npx skills add coleam00/skills -a codex
-npx skills add coleam00/skills -a cursor -a claude-code
+npx skills add TGambit65/skills -a codex
+npx skills add TGambit65/skills -a cursor -a claude-code
 ```
 
 If your agent has no skills mechanism at all, the fallback is boring and effective: keep the folder in your repo
@@ -215,7 +238,7 @@ deterministic code that fires on a lifecycle event whether the model remembers o
 Six copy-in hooks live in [`hooks/`](hooks/) with their own README: refuse the routes to your secrets a
 deny-list can see (and say plainly which ones it cannot), refuse `rm -rf` and the other irreversible deletes,
 enforce declared file coupling, log every tool call, inject today's git state at session start, refuse to let
-the agent finish while the tests are red, and ping you when it does finish. A 403-case corpus
+the agent finish while the tests are red, and ping you when it does finish. A corpus of several hundred cases
 (`hooks/_test_hooks.py`) proves each one still does what it says.
 
 ```bash

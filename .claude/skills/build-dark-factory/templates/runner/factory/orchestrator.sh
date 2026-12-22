@@ -327,7 +327,11 @@ dispatch() {            # dispatch <workflow> <target-file>
   # subshell before the line that reports the death.
   #   rc=3 is an ordinary escalation and already reached a human.
   #   anything else non-zero is a FAULT in the runner itself.
-  ( trap 'rm -f "$lock"' EXIT INT TERM
+  # A signal EXITS. A trap that only cleans up returns to where it was, so on TERM the
+  # lock went and the work carried on without one.
+  ( trap 'rm -f "$lock"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     rc=0
     FACTORY_LOCK_HELD="$lock" bash "$RUNNER" "$wf" "$target" || rc=$?
     case "$rc" in
@@ -360,6 +364,7 @@ SLOTS=$((MAX_PARALLEL - IN_FLIGHT))
 [ "$SLOTS" -lt 1 ] && SLOTS=1
 
 while [ "$SLOTS" -gt 0 ]; do
+  SLOTS_LEFT=$SLOTS          # restored by a PR that is only waiting for a person
   SLOTS=$((SLOTS - 1))
   if [ -n "$EXCLUDE" ]; then
     NEXT="$(python factory/state.py next --exclude "$EXCLUDE")"
@@ -368,6 +373,9 @@ while [ "$SLOTS" -gt 0 ]; do
   fi
   ACTION="$(echo "$NEXT" | cut -f1)"
   TARGET="$(echo "$NEXT" | cut -f2)"
+  case ",$EXCLUDE," in
+    *",$TARGET,"*) log "UNEXPECTED $TARGET came back although it was excluded; ending the tick"; break ;;
+  esac
 
   # Only a dispatch can usefully repeat. Everything else - a merge, an escalation, idle,
   # a stall - is a decision about the whole queue and is made once.
@@ -428,7 +436,10 @@ while [ "$SLOTS" -gt 0 ]; do
     if [ "$AUTONOMY" -lt 3 ]; then
       log "HOLD merge $TARGET - requires AUTONOMY>=3, currently $AUTONOMY."
       log "The PR passed every gate and is waiting for a human. This is level 2 working."
-      break
+      # Ask again without it. A PR waiting for you is not a reason to stop the queue.
+      EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
+      SLOTS=$SLOTS_LEFT
+      continue
     fi
     log "MERGE $TARGET"
     # THE THIRD ROUTE THAT NEVER LEARNED TO ESCALATE. `merge.sh` reached from gate.sh is
@@ -443,7 +454,20 @@ while [ "$SLOTS" -gt 0 ]; do
     # (see state.py), which is what the PR needs after a rebase, and anything else needs a
     # human. Escalating is the honest move because merge.sh has already printed the reason.
     if [ "$DRY_RUN" -eq 0 ]; then
-      if bash factory/merge.sh "$TARGET"; then
+      MERGE_RC=0
+      bash factory/merge.sh "$TARGET" || MERGE_RC=$?
+      if [ "$MERGE_RC" -eq 5 ]; then
+        # Not a failure: the branch or its base moved, and merge.sh put it back to `open`.
+        # Parking it here undid that, so every stale branch ended up with a person.
+        log "REQUEUED $TARGET - it will be validated again"
+      elif [ "$MERGE_RC" -eq 6 ]; then
+        # GitHub has not answered yet. The PR stays `passed`, so the next tick asks again;
+        # this one goes on with the rest of the queue.
+        log "WAITING $TARGET - GitHub has not worked out yet if it can merge"
+        EXCLUDE="${EXCLUDE:+$EXCLUDE,}$TARGET"
+        SLOTS=$SLOTS_LEFT
+        continue
+      elif [ "$MERGE_RC" -eq 0 ]; then
         bash factory/deploy.sh || log "DEPLOY_FAILED after merging $TARGET - the merge stands; see the log above"
       else
         log "MERGE_FAILED $TARGET - parking it; merge.sh printed the reason above"

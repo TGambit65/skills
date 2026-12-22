@@ -103,6 +103,12 @@ FACTORY_VALIDATE_QUICK="${FACTORY_VALIDATE_QUICK:-python harness/ci.py --quick}"
 # code in every factory. Add one marker per check family you build.
 FACTORY_REQUIRED_MARKERS="${FACTORY_REQUIRED_MARKERS:-APP_STARTED E2E_PASSED PROTECTED_OK GATE_OK}"
 
+# What must ALSO be in the log before the factory merges with nobody reading the diff. A
+# missing one does not fail the gate: the PR is `held` and a person merges it. The defaults
+# are the markers templates/harness/ prints for static checks, the holdout and the
+# deliberate defects; if you built your own harness, name its equivalents.
+FACTORY_AUTOMERGE_MARKERS="${FACTORY_AUTOMERGE_MARKERS-STATIC_OK HOLDOUT_PASSED MUTATIONS_CAUGHT}"
+
 # The minimum number of end-to-end steps that must have been ASSERTED, read from a lock
 # file so raising it is a deliberate, human, protected edit. Set to 0 to disable.
 FACTORY_E2E_FLOOR_FILE="${FACTORY_E2E_FLOOR_FILE:-.factory/locks/floor.json}"
@@ -112,6 +118,17 @@ FACTORY_E2E_FLOOR_KEY="${FACTORY_E2E_FLOOR_KEY:-e2e_steps_asserted}"
 # `github` wherever an origin remote exists, `files` for a local clone with no remote -
 # which is what you want while debugging the machinery rather than the work.
 FACTORY_BACKEND="${FACTORY_BACKEND:-}"
+
+# GitHub only. The login the factory acts as; empty asks `gh`. Set it when `gh` is signed in
+# with an app token, which cannot answer that. Only PRs this account opened on a `factory/`
+# branch, or that somebody labelled `factory:*`, are ever checked out and run. A PR from
+# another repository never is.
+FACTORY_ACCOUNT="${FACTORY_ACCOUNT:-}"
+
+# GitHub only, level 4 and up: whose new issues are triaged without a person looking first.
+# Logins, separated by spaces. Empty means the repository's owner and the account above.
+# `*` means anyone, which on a public repository lets a stranger's text start a build.
+FACTORY_ISSUE_AUTHORS="${FACTORY_ISSUE_AUTHORS:-}"
 
 # --- the dial ----------------------------------------------------------------
 # 0 workflows exist, run by hand   <- where every factory starts, and stays until a lap
@@ -188,14 +205,19 @@ FACTORY_BUILD_INCLUDE="${FACTORY_BUILD_INCLUDE:-src app README.md}"
 FACTORY_HEALTH_CMD="${FACTORY_HEALTH_CMD:-}"
 
 # Extended regexes that must ALL appear in the health output. Assert an outcome a user
-# would notice, not a status code.
+# would notice, not a status code. At level 3 and up deploy.sh refuses while this is empty.
 FACTORY_HEALTH_MARKERS="${FACTORY_HEALTH_MARKERS:-}"
 
 # --- the trigger (component 2) -----------------------------------------------
 # Read by factory/install-trigger.sh. Slower than feels right: a fast loop multiplies
 # the cost of a mistake before you have noticed the mistake.
 FACTORY_INTERVAL_MINUTES="${FACTORY_INTERVAL_MINUTES:-30}"
-FACTORY_TASK_NAME="${FACTORY_TASK_NAME:-dark-factory-$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo factory)")}"
+# Minutes: 1 to 59, or whole hours up to 1440.
+#
+# The task name ends in a short hash of this checkout's path, so two repositories in folders
+# of the same name do not arm and disarm each other.
+_factory_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+FACTORY_TASK_NAME="${FACTORY_TASK_NAME:-dark-factory-$(basename "$_factory_root")-$(printf '%s' "$_factory_root" | git hash-object --stdin | cut -c1-8)}"
 
 # What the dispatcher actually launches. Swap this if you drive your nodes with a
 # workflow engine instead of the bundled runner.
@@ -236,7 +258,7 @@ factory_notify() {              # factory_notify <target> <reason...>
     echo "NOT NOTIFIED - FACTORY_NOTIFY_CMD unset; this waits in .factory/needs-human.md"
     return 0
   fi
-  if printf '%s\n' "$target needs a human: $*" | eval "$FACTORY_NOTIFY_CMD" "$target" \
+  if printf '%s\n' "$target needs a human: $*" | eval "$FACTORY_NOTIFY_CMD" "$(printf '%q' "$target")" \
        >/dev/null 2>&1; then
     echo "NOTIFIED via FACTORY_NOTIFY_CMD"
   else
@@ -265,7 +287,9 @@ FACTORY_SECRET_FILES="${FACTORY_SECRET_FILES:-.env secrets.json credentials.json
 #
 # Found by a full greenfield build. Exported BY NAME rather than with `set -a`, so adding
 # a variable above and forgetting it here is a visible omission rather than a silent one.
-export FACTORY_AGENT \
+export FACTORY_ACCOUNT \
+       FACTORY_AGENT \
+       FACTORY_AUTOMERGE_MARKERS \
        FACTORY_AUTONOMY \
        FACTORY_BACKEND \
        FACTORY_BUILD_INCLUDE \
@@ -276,6 +300,7 @@ export FACTORY_AGENT \
        FACTORY_HEALTH_MARKERS \
        FACTORY_HOLDOUT_DIR \
        FACTORY_INTERVAL_MINUTES \
+       FACTORY_ISSUE_AUTHORS \
        FACTORY_LOCK_GRACE_MINUTES \
        FACTORY_LOCK_STALE_MINUTES \
        FACTORY_MAX_BUDGET_USD \

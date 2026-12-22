@@ -34,12 +34,14 @@ def main():
         W, H = 480, 270; k = 1920 / W
         cx0, cx1, cy0, cy1 = int(70 / k), int(1540 / k), int(140 / k), int(940 / k)
         px0, px1, py0, py1 = int(1609 / k), int(1878 / k), int(360 / k), int(719 / k)
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", v, "-vf", f"fps={fps},scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
-                         capture_output=True).stdout
-    fr = np.frombuffer(raw, np.uint8).reshape(-1, H, W).astype(np.float32)
+    # one frame at a time: an hour of preview held at once took gigabytes
+    ff = subprocess.Popen(["ffmpeg", "-v", "error", "-i", v, "-vf", f"fps={fps},scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
+                          stdout=subprocess.PIPE)
     runs, cur = [], None
     label = "EMPTY BAND" if G else "EMPTY CARD"
-    for i, f in enumerate(fr):
+    n = 0
+    while len(b := ff.stdout.read(W * H)) == W * H:
+        f = np.frombuffer(b, np.uint8).reshape(H, W).astype(np.float32); i = n; n += 1
         card = f[cy0:cy1, cx0:cx1]
         empty = np.abs(np.diff(card, axis=1)).mean() < 1.2 and card.mean() < 60 and (G is not None or f[py0:py1, px0:px1].std() > 25)
         t = i / fps
@@ -47,7 +49,9 @@ def main():
         if not empty and cur is not None:
             if t - cur >= mn: runs.append((cur, t))
             cur = None
-    if cur is not None and len(fr) / fps - cur >= mn: runs.append((cur, len(fr) / fps))
+    if ff.wait() or not n:                      # a file that did not decode is not a clean result
+        print(f"could not check {v}: ffmpeg exit {ff.returncode}, {n} frames read", file=sys.stderr); sys.exit(2)
+    if cur is not None and n / fps - cur >= mn: runs.append((cur, n / fps))
     for s, e in runs: print(f"  {label} {s:7.1f}-{e:7.1f} ({e - s:.1f}s)")
     print(f"{len(runs)} {label.lower()} stretches of {mn}s+")
 

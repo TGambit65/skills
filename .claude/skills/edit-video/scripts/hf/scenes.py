@@ -9,7 +9,7 @@ House rules baked in (each one came from a real review; see references/captions-
 - hand-drawn marks (rough.py) for circles, checks, underlines, strikes: drawn on, never stretched
 Usage pattern (in a schedule): html = scenes.checklist(tk, "scan", box, "Before you trust it", [("The model", t1), ...], t0)
 """
-import json, math
+import html, json, math
 
 import rough
 import style
@@ -26,6 +26,11 @@ def unit(box):
     read as half-empty. SPLIT panels (under ~1000 px wide) are left alone."""
     u = min(box[2] / 920, box[3] / 700, 1.35)
     return u * TYPE_SCALE if box[2] > 1000 else u
+
+def esc(text):
+    """Text for the page. Terminal output, code and file names hold `<...>` and `&`, which a browser would swallow as
+    markup. Every scene escapes what it is given; only a `title_html` argument is HTML."""
+    return html.escape(str(text), quote=False)
 
 def est_w(text, size, mono=False):
     return len(text) * size * (0.6 if mono else 0.56)     # Inter 700-800 / JetBrains Mono average advance
@@ -71,7 +76,7 @@ def mk_text(text, sid, size, kind=None, color=None, hl=False, width=6, mono=Fals
         bx = {"circle": (-0.08 * w - 12, -0.32 * h, 1.16 * w + 24, 1.62 * h), "underline": (-6, h * 0.92, w + 12, 30),
               "strike": (-8, h * 0.2, w + 16, h * 0.6)}[kind]
         m = mark(kind, f"{sid}m", color, width, bx)
-    return f'<span class="mk" id="{sid}">{"<span class=hl></span>" if hl else ""}{text}{m}</span>'
+    return f'<span class="mk" id="{sid}">{"<span class=hl></span>" if hl else ""}{esc(text)}{m}</span>'
 
 # ------------------------------------------------------------------ motion primitives
 def rise(tk, sel, t, d=0.45, y=26):
@@ -103,12 +108,16 @@ def rule(tk, sel, t, d=0.45):
     t = max(t, tk.ready)
     tk.add(f"tl.fromTo('{sel}',{{opacity:1,scaleX:0}},{{opacity:1,scaleX:1,duration:{d},ease:'power3.inOut',immediateRender:false}},{t:.3f});")
 
+def js(value):
+    """A value as a script literal. `</` is escaped, or text holding `</script>` would end the page's inline script."""
+    return json.dumps(value).replace("</", "<\\/")
+
 def typeon(tk, sel, text, t, cps=40):
     t = max(t, tk.ready)
     tk.add(f"tl.set('{sel}',{{opacity:1,textContent:''}},{t:.3f});")
     step = max(1, round(cps / 30))
     for i in range(step, len(text) + step, step):
-        tk.add(f"tl.set('{sel}',{{textContent:{json.dumps(text[:min(i, len(text))])}}},{t + i / cps:.3f});")
+        tk.add(f"tl.set('{sel}',{{textContent:{js(text[:min(i, len(text))])}}},{t + i / cps:.3f});")
 
 def drift(tk, sel, t0, t1, amt=1.018):
     return      # off: a sub-pixel creep renders as 1 px hops (see motion._cam)
@@ -141,7 +150,7 @@ def statement(tk, sid, box, lines, t0):
         txt = L["text"]; key = L.get("key", txt); pre, _, post = txt.partition(key)
         span = mk_text(key, f"{sid}k{i}", fs, L.get("mark"), t_["bad"] if L.get("mark") == "strike" else t_["accent_light"], L.get("hl", False), 7)
         cls = "sub" if L.get("kind") == "sub" else "hd"
-        out.append(f'<div class="a {cls}" id="{sid}l{i}" style="left:{x}px;top:{yy:.0f}px;width:{w}px;font-size:{fs}px;color:{col}">{pre}{span}{post}</div>')
+        out.append(f'<div class="a {cls}" id="{sid}l{i}" style="left:{x}px;top:{yy:.0f}px;width:{w}px;font-size:{fs}px;color:{col}">{esc(pre)}{span}{esc(post)}</div>')
         nl = max(1, math.ceil(est_w(txt, fs) / w))
         yy += fs * 1.12 * nl + (0.42 * fs if L.get("kind") in ("head", "accent") else 0.3 * fs)
         t = L["t"]
@@ -157,10 +166,10 @@ def points(tk, sid, box, items, title=None, t_title=None):
     items: [(pre, key, post, t)]"""
     x, y, w, h = box; u = unit(box); fs = round(60 * u); gap = round(fs * 1.9); out = []; yy = y
     if title:
-        tf = round(80 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{title}</div>')
+        tf = round(80 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{esc(title)}</div>')
         reveal(tk, f"#{sid}t", t_title); yy += round(tf * 1.6)
     for i, (pre, key, post, t) in enumerate(items):
-        out.append(f'<div class="a tx" id="{sid}r{i}" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{fs}px">{pre}{mk_text(key, f"{sid}k{i}", fs, hl=True)}{post}</div>')
+        out.append(f'<div class="a tx" id="{sid}r{i}" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{fs}px">{esc(pre)}{mk_text(key, f"{sid}k{i}", fs, hl=True)}{esc(post)}</div>')
         out.append(f'<div class="rule" id="{sid}u{i}" style="left:{x}px;top:{yy + round(fs * 1.25)}px;width:{w}px"></div>')
         reveal(tk, f"#{sid}r{i}", t - 0.2, 0.5); rule(tk, f"#{sid}u{i}", t); marker(tk, f"#{sid}k{i}", t + 0.25); yy += gap
     return _scene(sid, "".join(out), tk, box, yy - y)
@@ -170,14 +179,14 @@ def checklist(tk, sid, box, items, t0, title=None, t_title=None):
     items: [(text, t)]"""
     x, y, w, h = box; u = unit(box); t_ = tk.T; out = []; yy = y
     if title:
-        tf = round(80 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{title}</div>')
+        tf = round(80 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{esc(title)}</div>')
         reveal(tk, f"#{sid}t", t_title if t_title is not None else t0 + 0.2); yy += round(tf * (1.25 if est_w(title, tf) <= w else 2.4)) + round(24 * u)
     n = len(items); fs = round(min(58 * u, (y + h - yy) / max(n, 1) / 1.9)); gap = round(fs * 1.9); bx = round(fs * 1.15)
     for i, (text, t) in enumerate(items):
         out.append(f'<div class="a" id="{sid}r{i}" style="left:{x}px;top:{yy}px;width:{w}px;height:{gap - 10}px;display:flex;align-items:center;gap:{round(fs * 0.55)}px">'
                    f'<span style="position:relative;width:{bx}px;height:{bx}px;flex:none">{mark("box", f"{sid}b{i}", t_["ink"], 4, (0, 0, bx, bx))}'
                    f'{mark("check", f"{sid}c{i}", t_["accent_light"], 8, (-6, -bx * 0.35, bx * 1.3, bx * 1.3))}</span>'
-                   f'<span class="tx" style="font-size:{fs}px">{text}</span></div>')
+                   f'<span class="tx" style="font-size:{fs}px">{esc(text)}</span></div>')
         out.append(f'<div class="rule" id="{sid}u{i}" style="left:{x}px;top:{yy + gap - 12}px;width:{w}px"></div>')
         rise(tk, f"#{sid}r{i}", t0 + 0.3 + i * 0.07, 0.4); ink(tk, f"#{sid}b{i}", t0 + 0.35 + i * 0.07, 0.35); rule(tk, f"#{sid}u{i}", t0 + 0.4 + i * 0.07)
         ink(tk, f"#{sid}c{i}", t, 0.32); yy += gap
@@ -187,16 +196,16 @@ def ledger(tk, sid, box, title, headers, rows, t_rows, t0, t_circle=None):
     """Two-column table (e.g. Agent | Owner). Rows land on t_rows; the right column is circled on t_circle."""
     x, y, w, h = box; u = unit(box); t_ = tk.T; out = []
     tf = round(80 * u); fs = round(48 * u); rh = round(fs * 2.4); c2 = x + round(w * 0.56)
-    out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{y}px;width:{w}px;font-size:{tf}px">{title}</div>')
+    out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{y}px;width:{w}px;font-size:{tf}px">{esc(title)}</div>')
     hy = y + round(tf * (1.3 if est_w(title, tf) <= w else 2.45)) + 20
     out.append(f'<div class="a lab" id="{sid}h" style="left:{x}px;top:{hy}px;width:{w}px;font-size:{round(28 * u)}px;display:flex">'
-               f'<span style="width:{c2 - x}px">{headers[0]}</span><span>{headers[1]}</span></div>')
+               f'<span style="width:{c2 - x}px">{esc(headers[0])}</span><span>{esc(headers[1])}</span></div>')
     out.append(f'<div class="rule" id="{sid}r" style="left:{x}px;top:{hy + round(44 * u)}px;width:{w}px;background:{t_["accent"]}"></div>')
     ry0 = hy + round(64 * u)
     for i, (a, b) in enumerate(rows):
         yy = ry0 + i * rh
         out.append(f'<div class="a" id="{sid}x{i}" style="left:{x}px;top:{yy}px;width:{w}px;display:flex;align-items:baseline">'
-                   f'<span class="mono" style="width:{c2 - x}px;font-size:{fs}px">{a}</span><span class="tx acc" style="font-size:{round(fs * 1.08)}px">{b}</span></div>')
+                   f'<span class="mono" style="width:{c2 - x}px;font-size:{fs}px">{esc(a)}</span><span class="tx acc" style="font-size:{round(fs * 1.08)}px">{esc(b)}</span></div>')
         out.append(f'<div class="rule" id="{sid}u{i}" style="left:{x}px;top:{yy + rh - 22}px;width:{w}px"></div>')
     span = len(rows) * rh
     out.append(f'<div id="{sid}oc" style="position:absolute;left:{c2 - 30}px;top:{ry0 - 34}px;width:{x + w - c2 + 50}px;height:{span + 40}px">'
@@ -213,8 +222,8 @@ def meters(tk, sid, box, rows, t0, n=9):
     sq = min(round(86 * u), (w - (n - 1) * 14) // n); step = (w - sq) / (n - 1); rowh = round(380 * u)
     for k, (title, sub, lit, col, t) in enumerate(rows):
         yy = y + k * rowh
-        out.append(f'<div class="a hd" id="{sid}h{k}" style="left:{x}px;top:{yy}px;font-size:{round(74 * u)}px">{title}</div>')
-        out.append(f'<div class="a lab" id="{sid}s{k}" style="left:{x}px;top:{yy + round(96 * u)}px;font-size:{round(30 * u)}px">{sub}</div>')
+        out.append(f'<div class="a hd" id="{sid}h{k}" style="left:{x}px;top:{yy}px;font-size:{round(74 * u)}px">{esc(title)}</div>')
+        out.append(f'<div class="a lab" id="{sid}s{k}" style="left:{x}px;top:{yy + round(96 * u)}px;font-size:{round(30 * u)}px">{esc(sub)}</div>')
         for j in range(n):
             out.append(f'<div class="a" id="{sid}b{k}_{j}" style="left:{x + j * step:.0f}px;top:{yy + round(150 * u)}px;width:{sq}px;height:{sq}px;border:5px solid {t_["ink"]};box-sizing:border-box"></div>')
         reveal(tk, f"#{sid}h{k}", t0 + 0.15 + k * 0.22); fade(tk, f"#{sid}s{k}", t0 + 0.3 + k * 0.22)
@@ -237,7 +246,7 @@ def ring(tk, sid, box, words, center, t_center, t0):
         a = -90 + k * 360 / n; wx = cx + rx * math.cos(math.radians(a)); wy = cy + ry * math.sin(math.radians(a))
         out.append(f'<div class="a tx" id="{sid}w{k}" style="left:{wx - 170 * u:.0f}px;top:{wy - fs * 0.6:.0f}px;width:{340 * u:.0f}px;text-align:center;font-size:{fs}px">'
                    f'{mk_text(word, f"{sid}k{k}", fs, hl=True)}</div>')
-    out.append(f'<div class="a hd" id="{sid}ctr" style="left:{cx - 240 * u:.0f}px;top:{cy - 70 * u:.0f}px;width:{480 * u:.0f}px;text-align:center;font-size:{round(70 * u)}px;color:{t_["accent_light"]}">{center}</div>')
+    out.append(f'<div class="a hd" id="{sid}ctr" style="left:{cx - 240 * u:.0f}px;top:{cy - 70 * u:.0f}px;width:{480 * u:.0f}px;text-align:center;font-size:{round(70 * u)}px;color:{t_["accent_light"]}">{esc(center)}</div>')
     ink(tk, f"#{sid}c", t0 + 0.2, 1.0)
     for k, (word, t) in enumerate(words): rise(tk, f"#{sid}w{k}", t - 0.05, 0.3, 14); marker(tk, f"#{sid}k{k}", t, 0.25)
     rise(tk, f"#{sid}ctr", t_center, 0.5)
@@ -250,14 +259,14 @@ def card(tk, sid, box, title, fields, t0, countdown=None, side_label=("Valid for
     fx = x + round(46 * u); fs = round(46 * u); lf = round(28 * u)
     out = [f'<div class="a card" id="{sid}p" style="left:{x}px;top:{y}px;width:{w}px;height:{h}px">'
            + (f'<div style="position:absolute;left:{w - stub}px;top:0;bottom:0;border-left:4px dashed rgba(148,163,184,.45)"></div>'
-              f'<div class="lab" style="position:absolute;left:{w - stub + 34}px;top:{round(46 * u)}px;font-size:{lf}px">{side_label[0]}</div>'
+              f'<div class="lab" style="position:absolute;left:{w - stub + 34}px;top:{round(46 * u)}px;font-size:{lf}px">{esc(side_label[0])}</div>'
               f'<div class="mono" id="{sid}clk" style="position:absolute;left:{w - stub + 30}px;top:{round(90 * u)}px;font-size:{round(60 * u)}px">{countdown // 60:02d}:{countdown % 60:02d}</div>'
-              f'<div class="lab" style="position:absolute;left:{w - stub + 34}px;top:{round(176 * u)}px;font-size:{lf}px">{side_label[1]}</div>' if countdown else "")
-           + f'<div class="hd" style="position:absolute;left:{round(46 * u)}px;top:{round(34 * u)}px;font-size:{round(84 * u)}px">{title}</div>'
+              f'<div class="lab" style="position:absolute;left:{w - stub + 34}px;top:{round(176 * u)}px;font-size:{lf}px">{esc(side_label[1])}</div>' if countdown else "")
+           + f'<div class="hd" style="position:absolute;left:{round(46 * u)}px;top:{round(34 * u)}px;font-size:{round(84 * u)}px">{esc(title)}</div>'
              f'<div style="position:absolute;left:{round(46 * u)}px;top:{round(150 * u)}px;width:{w - stub - round(92 * u)}px;height:3px;background:{t_["accent"]}"></div></div>']
     yy = y + round(196 * u); rowh = (h - round(220 * u)) / max(len(fields), 1)
     for i, (lab, val, t) in enumerate(fields):
-        out.append(f'<div class="a lab" id="{sid}L{i}" style="left:{fx}px;top:{yy + i * rowh:.0f}px;font-size:{lf}px">{lab}</div>')
+        out.append(f'<div class="a lab" id="{sid}L{i}" style="left:{fx}px;top:{yy + i * rowh:.0f}px;font-size:{lf}px">{esc(lab)}</div>')
         out.append(f'<div class="a mono" id="{sid}V{i}" style="left:{fx}px;top:{yy + i * rowh + lf * 1.5:.0f}px;font-size:{fs}px;max-width:{w - stub - round(92 * u)}px"></div>')
         fade(tk, f"#{sid}L{i}", t - 0.25, 0.2); typeon(tk, f"#{sid}V{i}", val, t, 42)
     pop(tk, f"#{sid}p", t0 + 0.1, 0.34)
@@ -286,7 +295,7 @@ def lanes(tk, sid, box, title_html, lanes_, steps, t0):
     ly = y + round(tf * 2.6)
     for k, (name, col, t) in enumerate(lanes_):
         yy = ly + k * round(190 * u)
-        out.append(f'<div class="a hd" id="{sid}n{k}" style="left:{x}px;top:{yy - round(100 * u)}px;font-size:{round(72 * u)}px;color:{col}">{name}</div>')
+        out.append(f'<div class="a hd" id="{sid}n{k}" style="left:{x}px;top:{yy - round(100 * u)}px;font-size:{round(72 * u)}px;color:{col}">{esc(name)}</div>')
         out.append(f'<div class="a" id="{sid}b{k}" style="left:{x}px;top:{yy}px;width:{w - round(40 * u)}px;height:{round(12 * u)}px;border-radius:6px;background:{col};transform-origin:0 50%"></div>')
         out.append(f'<div class="a" id="{sid}h{k}" style="left:{x + w - round(52 * u)}px;top:{yy - round(22 * u)}px;width:0;height:0;border-top:{round(28 * u)}px solid transparent;border-bottom:{round(28 * u)}px solid transparent;border-left:{round(52 * u)}px solid {col}"></div>')
         rise(tk, f"#{sid}n{k}", t - 0.1, 0.35)
@@ -307,7 +316,7 @@ def bignum(tk, sid, box, items, t0):
         out.append(f'<div class="a" id="{sid}j{k}" style="left:{x}px;top:{yy:.0f}px;width:{w}px;display:flex;gap:{round(34 * u)}px;align-items:flex-start">'
                    f'<span class="hd" style="font-size:{round(150 * u)}px;line-height:.82;color:{t_["accent"]};width:{round(100 * u)}px">{k + 1}</span>'
                    f'<span style="display:flex;flex-direction:column;gap:{round(6 * u)}px"><span class="hd" style="font-size:{round(70 * u)}px">{mk_text(title, f"{sid}k{k}", round(70 * u), hl=True)}</span>'
-                   f'<span class="sub" style="font-size:{round(40 * u)}px">{sub}</span></span></div>')
+                   f'<span class="sub" style="font-size:{round(40 * u)}px">{esc(sub)}</span></span></div>')
         if k < len(items) - 1: out.append(f'<div class="rule" id="{sid}u{k}" style="left:{x}px;top:{yy + gap - 24:.0f}px;width:{w}px"></div>')
         rise(tk, f"#{sid}j{k}", t - 0.1, 0.45); marker(tk, f"#{sid}k{k}", t + 0.25)
         if k < len(items) - 1: rule(tk, f"#{sid}u{k}", t + 0.2)
@@ -327,13 +336,13 @@ def hub(tk, sid, box, center, items, t0, title_html=None, t_title=None, t_ring=N
         paths.append((f"{sid}s{k}", d, t_["ink2"], 3))
         fs = round(44 * u); tw = est_w(label, fs, True) + 70 * u
         out.append(f'<div class="a card mono" id="{sid}g{k}" style="left:{tx_ - tw / 2:.0f}px;top:{ty_ - fs:.0f}px;width:{tw:.0f}px;height:{fs * 2:.0f}px;'
-                   f'display:flex;align-items:center;justify-content:center;font-size:{fs}px;border-radius:12px;box-shadow:6px 7px 0 {t_["accent_deep"]}">{label}</div>')
+                   f'display:flex;align-items:center;justify-content:center;font-size:{fs}px;border-radius:12px;box-shadow:6px 7px 0 {t_["accent_deep"]}">{esc(label)}</div>')
     d, _ = rough.ellipse(cx, cy, 190 * u, 120 * u, seed=31); paths.append((f"{sid}c", d, t_["ink"], 5))
     if t_ring is not None:
         d, _ = rough.ellipse(cx, cy, rx * 1.12, ry * 1.18, seed=37, overshoot=0.08); paths.append((f"{sid}ring", d, t_["accent"], 8))
     out.insert(0, f'<svg class="mark" viewBox="0 0 {tk.W} {tk.H}" style="left:0;top:0;width:{tk.W}px;height:{tk.H}px">' + "".join(
         f'<path id="{i}" pathLength="1" stroke-dasharray="1" stroke-dashoffset="1" d="{dd}" stroke="{c}" stroke-width="{sw}"/>' for i, dd, c, sw in paths) + "</svg>")
-    out.append(f'<div class="a hd" id="{sid}ag" style="left:{cx - 200 * u:.0f}px;top:{cy - 46 * u:.0f}px;width:{400 * u:.0f}px;text-align:center;font-size:{round(72 * u)}px">{center}</div>')
+    out.append(f'<div class="a hd" id="{sid}ag" style="left:{cx - 200 * u:.0f}px;top:{cy - 46 * u:.0f}px;width:{400 * u:.0f}px;text-align:center;font-size:{round(72 * u)}px">{esc(center)}</div>')
     if title_html:
         out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{y}px;width:{w}px;font-size:{round(92 * u)}px">{title_html}</div>')
         reveal(tk, f"#{sid}t", t_title if t_title is not None else t0 + 0.3)
@@ -375,7 +384,7 @@ def shot(tk, sid, box, img, t0, crop=None, zooms=(), rings=(), spots=(), swaps=(
 
     dots = "".join(f'<span style="width:12px;height:12px;border-radius:50%;background:{c};display:inline-block;margin-right:8px"></span>'
                    for c in ("#F87171", "#FBBF24", "#34D399"))
-    ttl = f'<span style="margin-left:10px;font-family:\'{t_["font"]}\';font-weight:600;font-size:16px;color:#3B4252">{label}</span>' if label else ""
+    ttl = f'<span style="margin-left:10px;font-family:\'{t_["font"]}\';font-weight:600;font-size:16px;color:#3B4252">{esc(label)}</span>' if label else ""
     out = [f'<div class="a" id="{sid}w" style="left:{wx}px;top:{wy}px;width:{iw}px;height:{ih + bar}px;border-radius:14px;overflow:hidden;'
            f'background:#E9ECF1;box-shadow:0 22px 60px rgba(0,0,0,.55),0 0 0 1px rgba(148,163,184,.25)">'
            f'<div style="position:absolute;left:0;top:0;right:0;height:{bar}px;display:flex;align-items:center;padding:0 16px;box-sizing:border-box">{dots}{ttl}</div>'
@@ -429,7 +438,7 @@ def link_pill(tk, url, t_from):
            f"#linkpill span{{font-family:'{t_['mono']}';font-weight:600;font-size:{round(min(tk.W, tk.H) * 0.037)}px;color:{t_['ink']};padding:14px 28px;border-radius:999px;"
            f"background:rgba(7,9,15,.82);border:2px solid {t_['accent']};box-shadow:0 0 24px rgba(59,130,246,.45)}}")
     tk.add(f"tl.fromTo('#linkpill',{{opacity:0,y:16}},{{opacity:1,y:0,duration:0.35,ease:'power3.out',immediateRender:false}},{t_from + 0.35:.3f});")
-    return css, f'<div id="linkpill"><span>{url}</span></div>'
+    return css, f'<div id="linkpill"><span>{esc(url)}</span></div>'
 
 # a terminal look that matches a typical dark slide deck (match the speaker's own slides when there are any): a
 # near-black panel, three dots, an accent pill top right, the prompt in light accent, commands grey, output near-white, all mono
@@ -455,7 +464,7 @@ def terminal(tk, sid, box, prompt, t_prompt, lines, t0, title="Terminal"):
     dots = "".join(f'<span style="width:{dot}px;height:{dot}px;border-radius:50%;background:{c};display:inline-block;margin-right:{round(10 * u)}px"></span>'
                    for c in ("#F87171", "#FBBF24", "#34D399"))
     pill = (f'<span style="margin-left:auto;background:{TERM["pill"]};color:#fff;border-radius:{round(10 * u)}px;padding:{round(6 * u)}px {round(16 * u)}px;'
-            f'font-family:\'{t_["mono"]}\';font-weight:500;font-size:{round(22 * u)}px">{title}</span>')
+            f'font-family:\'{t_["mono"]}\';font-weight:500;font-size:{round(22 * u)}px">{esc(title)}</span>')
     out = [f'<div class="a" id="{sid}p" style="left:{x}px;top:{y}px;width:{w}px;height:{ph}px;overflow:hidden;background:{TERM["panel"]};'
            f'border:2px solid {TERM["edge"]};border-radius:{round(18 * u)}px;box-shadow:0 18px 50px rgba(0,0,0,.45)">'
            f'<div style="position:absolute;left:0;top:0;right:0;height:{hb}px;display:flex;align-items:center;padding:0 {pad}px;box-sizing:border-box">{dots}{pill}</div></div>']
@@ -473,7 +482,7 @@ def terminal(tk, sid, box, prompt, t_prompt, lines, t0, title="Terminal"):
         col = {"cmd": TERM["cmd"], "out": TERM["out"], "tool": t_["accent_light"], "dim": t_["ink2"]}[kind]
         txt = ("$ " + txt) if kind == "cmd" else txt
         out.append(f'<div class="a mono" id="{sid}x{i}" style="left:{x + pad + round(fs * 1.2)}px;top:{yy + i * lh}px;width:{cw - round(fs * 1.2)}px;'
-                   f'font-size:{fs}px;color:{col};white-space:pre;overflow:hidden;text-overflow:ellipsis">{txt}</div>')
+                   f'font-size:{fs}px;color:{col};white-space:pre;overflow:hidden;text-overflow:ellipsis">{esc(txt)}</div>')
         rise(tk, f"#{sid}x{i}", t - 0.05, 0.28, 8)
     pop(tk, f"#{sid}p", t0 + 0.1, 0.34)
     return _scene(sid, "".join(out), tk, box, ph)
@@ -490,7 +499,7 @@ def file_tree(tk, sid, box, name, tree, t0, preview=None):
     out = [f'<div class="a" id="{sid}p" style="left:{x}px;top:{y}px;width:{w}px;height:{ph}px;overflow:hidden;background:#11151E;'
            f'border:2px solid rgba(148,163,184,.22);border-radius:{round(18 * u)}px;box-shadow:0 18px 50px rgba(0,0,0,.45)">'
            f'<div style="position:absolute;left:0;top:0;width:{ew}px;height:{hb}px;display:flex;align-items:center;padding:0 {pad}px;box-sizing:border-box;'
-           f'font-family:\'{t_["font"]}\';font-weight:700;font-size:{round(24 * u)}px;color:{t_["ink2"]};letter-spacing:.02em">{name}</div>'
+           f'font-family:\'{t_["font"]}\';font-weight:700;font-size:{round(24 * u)}px;color:{t_["ink2"]};letter-spacing:.02em">{esc(name)}</div>'
            + (f'<div style="position:absolute;left:{ew}px;top:0;bottom:0;width:2px;background:rgba(148,163,184,.18)"></div>' if preview else "")
            + '</div>']
     yy = y + hb + round(pad * 0.3)
@@ -499,7 +508,7 @@ def file_tree(tk, sid, box, name, tree, t0, preview=None):
         weight = 700 if kind == "dir" else 500
         lx = x + pad + depth * round(fs * 1.1)
         out.append(f'<div class="a" id="{sid}f{i}" style="left:{lx}px;top:{yy + i * lh}px;font-family:\'{t_["font"]}\';font-weight:{weight};font-size:{fs}px;'
-                   f'color:{t_["ink2"] if t is None else t_["ink"]};white-space:pre"><span style="color:{t_["ink2"]}">{chev}</span>{label}</div>')
+                   f'color:{t_["ink2"] if t is None else t_["ink"]};white-space:pre"><span style="color:{t_["ink2"]}">{chev}</span>{esc(label)}</div>')
         if t is None: fade(tk, f"#{sid}f{i}", t0 + 0.25 + i * 0.03, 0.25, to=0.75)
         else:
             out.append(f'<div class="a" id="{sid}h{i}" style="left:{x + round(pad * 0.4)}px;top:{yy + i * lh - round(lh * 0.16)}px;width:{ew - round(pad * 0.8)}px;'
@@ -508,13 +517,13 @@ def file_tree(tk, sid, box, name, tree, t0, preview=None):
             tk.add(f"tl.to('#{sid}f{i}',{{opacity:1,duration:0.2}},{max(t - 0.05, tk.ready):.3f});")
     if preview:
         title, plines, t_open = preview; px = x + ew + pad; pw = w - ew - 2 * pad; pfs = round(min(26 * u, fs * 0.9))
-        out.append(f'<div class="a hd" id="{sid}pt" style="left:{px}px;top:{y + hb + round(pad * 0.3)}px;width:{pw}px;font-size:{round(40 * u)}px">{title}</div>')
+        out.append(f'<div class="a hd" id="{sid}pt" style="left:{px}px;top:{y + hb + round(pad * 0.3)}px;width:{pw}px;font-size:{round(40 * u)}px">{esc(title)}</div>')
         rise(tk, f"#{sid}pt", t_open, 0.35, 10)
         tnl = max(1, math.ceil(est_w(title, round(40 * u)) / pw))   # a title that wraps pushes the lines down (it overlapped them)
         py = y + hb + round(pad * 0.3) + round(40 * u * (1.7 + 1.15 * (tnl - 1)))
         for j, (ln, tl_) in enumerate(plines):
             nl = max(1, math.ceil(est_w(ln, pfs) / pw))
-            out.append(f'<div class="a tx" id="{sid}pl{j}" style="left:{px}px;top:{py:.0f}px;width:{pw}px;font-size:{pfs}px;font-weight:500;color:{t_["ink2"]}">{ln}</div>')
+            out.append(f'<div class="a tx" id="{sid}pl{j}" style="left:{px}px;top:{py:.0f}px;width:{pw}px;font-size:{pfs}px;font-weight:500;color:{t_["ink2"]}">{esc(ln)}</div>')
             rise(tk, f"#{sid}pl{j}", tl_, 0.3, 8); py += pfs * 1.3 * nl + round(pfs * 0.6)
     pop(tk, f"#{sid}p", t0 + 0.1, 0.34)
     return _scene(sid, "".join(out), tk, box, ph)
@@ -524,20 +533,20 @@ def columns(tk, sid, box, cols, t0, title=None, t_title=None):
     lands on its word with an accent rule over it; items land on theirs. cols: [(title, t, [(item, t), ...])]"""
     x, y, w, h = box; u = unit(box); t_ = tk.T; out = []; yy = y
     if title:
-        tf = round(76 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{title}</div>')
+        tf = round(76 * u); out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{tf}px">{esc(title)}</div>')
         reveal(tk, f"#{sid}t", t_title if t_title is not None else t0 + 0.2); yy += round(tf * 1.55)
     n = len(cols); gap = round(46 * u); cw = (w - gap * (n - 1)) / n
     fs_t = round(min(52 * u, cw / 6.2)); fs_i = round(min(40 * u, cw / 7.2)); ymax = yy   # cw/9 read tiny in a 3-column FULL
     for k, (ct, tc, items) in enumerate(cols):
         cx = x + k * (cw + gap)
         out.append(f'<div class="rule" id="{sid}r{k}" style="left:{cx:.0f}px;top:{yy}px;width:{cw:.0f}px;height:5px;background:{t_["accent"]}"></div>')
-        out.append(f'<div class="a hd" id="{sid}h{k}" style="left:{cx:.0f}px;top:{yy + round(26 * u)}px;width:{cw:.0f}px;font-size:{fs_t}px;color:{t_["accent_light"]}">{ct}</div>')
+        out.append(f'<div class="a hd" id="{sid}h{k}" style="left:{cx:.0f}px;top:{yy + round(26 * u)}px;width:{cw:.0f}px;font-size:{fs_t}px;color:{t_["accent_light"]}">{esc(ct)}</div>')
         rule(tk, f"#{sid}r{k}", tc - 0.15); rise(tk, f"#{sid}h{k}", tc, 0.4)
         tl_ = max(1, math.ceil(est_w(ct, fs_t) / cw))                  # a title that wraps pushes its items down
         iy = yy + round(26 * u) + round(fs_t * (1.7 + 1.1 * (tl_ - 1)))
         for j, (it, ti) in enumerate(items):
             nl = max(1, math.ceil(est_w(it, fs_i) / cw))
-            out.append(f'<div class="a tx" id="{sid}i{k}_{j}" style="left:{cx:.0f}px;top:{iy:.0f}px;width:{cw:.0f}px;font-size:{fs_i}px;font-weight:600">{it}</div>')
+            out.append(f'<div class="a tx" id="{sid}i{k}_{j}" style="left:{cx:.0f}px;top:{iy:.0f}px;width:{cw:.0f}px;font-size:{fs_i}px;font-weight:600">{esc(it)}</div>')
             rise(tk, f"#{sid}i{k}_{j}", ti - 0.05, 0.35, 14); iy += fs_i * 1.22 * nl + round(fs_i * 0.55)
         ymax = max(ymax, iy)
     return _scene(sid, "".join(out), tk, box, ymax - y)
@@ -549,12 +558,12 @@ def quote(tk, sid, box, text, key, t, t_key=None, sub=None, t_sub=None):
     pre, _, post = text.partition(key)
     out.append(f'<div class="a hd" id="{sid}g" style="left:{x}px;top:{y}px;font-size:{round(170 * u)}px;line-height:.8;color:{t_["accent"]}">&ldquo;</div>')
     ty = y + round(140 * u)
-    out.append(f'<div class="a hd" id="{sid}q" style="left:{x}px;top:{ty}px;width:{w}px;font-size:{fs}px">{pre}{mk_text(key, f"{sid}k", fs, hl=True)}{post}</div>')
+    out.append(f'<div class="a hd" id="{sid}q" style="left:{x}px;top:{ty}px;width:{w}px;font-size:{fs}px">{esc(pre)}{mk_text(key, f"{sid}k", fs, hl=True)}{esc(post)}</div>')
     nl = max(1, math.ceil(est_w(text, fs) / w)); yy = ty + fs * 1.1 * nl + round(48 * u)
     fade(tk, f"#{sid}g", t - 0.3, 0.3); reveal(tk, f"#{sid}q", t - 0.1, 0.7); marker(tk, f"#{sid}k", t_key if t_key is not None else t + 0.8, 0.4)
     if sub:
         out.append(f'<div class="rule" id="{sid}u" style="left:{x}px;top:{yy:.0f}px;width:{round(90 * u)}px;height:5px;background:{t_["accent"]}"></div>')
-        out.append(f'<div class="a mono" id="{sid}s" style="left:{x}px;top:{yy + round(30 * u):.0f}px;width:{w}px;font-size:{round(38 * u)}px;color:{t_["accent_light"]}">{sub}</div>')
+        out.append(f'<div class="a mono" id="{sid}s" style="left:{x}px;top:{yy + round(30 * u):.0f}px;width:{w}px;font-size:{round(38 * u)}px;color:{t_["accent_light"]}">{esc(sub)}</div>')
         ts = t_sub if t_sub is not None else t + 1.2; rule(tk, f"#{sid}u", ts - 0.2); rise(tk, f"#{sid}s", ts, 0.4); yy += round(30 * u) + round(38 * u) * 1.3
     return _scene(sid, "".join(out), tk, box, yy - y)
 
@@ -566,17 +575,17 @@ def title_card(tk, sid, box, title, t0, kicker=None, sub=None, t_sub=None):
     if kicker:
         fk = round(46 * u)
         out.append(f'<div class="a mono" id="{sid}c" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{fk}px;color:{t_["accent_light"]};'
-                   f'letter-spacing:.08em;text-transform:uppercase">{kicker}</div>')
+                   f'letter-spacing:.08em;text-transform:uppercase">{esc(kicker)}</div>')
         rise(tk, f"#{sid}c", t0, 0.4); yy += round(fk * 1.9)
     fs = round(104 * u)
     while fs > 40 and max(1, math.ceil(est_w(title, fs) / w)) * fs * 1.12 > h * 0.6: fs = round(fs * 0.94)
-    out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{fs}px">{title}</div>')
+    out.append(f'<div class="a hd" id="{sid}t" style="left:{x}px;top:{yy}px;width:{w}px;font-size:{fs}px">{esc(title)}</div>')
     reveal(tk, f"#{sid}t", t0 + 0.05, 0.6); yy += fs * 1.12 * max(1, math.ceil(est_w(title, fs) / w)) + round(36 * u)
     out.append(f'<div class="rule" id="{sid}u" style="left:{x}px;top:{yy:.0f}px;width:{round(110 * u)}px;height:6px;background:{t_["accent"]}"></div>')
     rule(tk, f"#{sid}u", t0 + 0.35); yy += round(40 * u)
     if sub:
         fsub = round(54 * u)
-        out.append(f'<div class="a sub" id="{sid}s" style="left:{x}px;top:{yy:.0f}px;width:{w}px;font-size:{fsub}px;color:{t_["ink2"]}">{sub}</div>')
+        out.append(f'<div class="a sub" id="{sid}s" style="left:{x}px;top:{yy:.0f}px;width:{w}px;font-size:{fsub}px;color:{t_["ink2"]}">{esc(sub)}</div>')
         rise(tk, f"#{sid}s", t_sub if t_sub is not None else t0 + 0.6, 0.4)
         yy += fsub * 1.15 * max(1, math.ceil(est_w(sub, fsub) / w))
     return _scene(sid, "".join(out), tk, box, yy - y)
@@ -593,11 +602,11 @@ def stats(tk, sid, box, items, t0, mark_i=None, t_mark=None):
         cx = x + i * (cw + gap); vw = est_w(val, fv) * 1.05
         circ = mark("circle", f"{sid}c{i}", t_["accent_light"], 7, (-0.18 * vw, -0.12 * fv, vw * 1.36, fv * 1.3)) if i == mark_i else ""
         out.append(f'<div class="a hd" id="{sid}v{i}" style="left:{cx:.0f}px;top:{y}px;width:{cw:.0f}px;font-size:{fv}px;color:{t_["accent_light"]};text-align:{al}">'
-                   f'<span style="position:relative;display:inline-block">{val}{circ}</span></div>')
+                   f'<span style="position:relative;display:inline-block">{esc(val)}{circ}</span></div>')
         rw = round(cw * 0.5); rx = cx + (cw - rw) / 2 if n > 1 else cx
         out.append(f'<div class="rule" id="{sid}r{i}" style="left:{rx:.0f}px;top:{y + round(fv * 1.1)}px;width:{rw}px;height:5px;background:{t_["accent"]}"></div>')
         out.append(f'<div class="a tx" id="{sid}l{i}" style="left:{cx:.0f}px;top:{y + round(fv * 1.1) + round(32 * u)}px;width:{cw:.0f}px;font-size:{fl}px;'
-                   f'font-weight:600;text-align:{al}">{label}</div>')
+                   f'font-weight:600;text-align:{al}">{esc(label)}</div>')
         reveal(tk, f"#{sid}v{i}", t - 0.1, 0.5); rule(tk, f"#{sid}r{i}", t + 0.15); rise(tk, f"#{sid}l{i}", t + 0.25, 0.4, 14)
         if i == mark_i: ink(tk, f"#{sid}c{i}", t_mark if t_mark is not None else t + 0.8, 0.45)
     nl = max(max(1, math.ceil(est_w(lb, fl) / cw)) for _, lb, _ in items)

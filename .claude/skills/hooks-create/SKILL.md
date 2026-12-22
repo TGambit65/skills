@@ -29,7 +29,8 @@ stop something*:
 
 ## The execution protocol (how a hook talks to Claude Code)
 
-- **Input:** Claude Code passes a JSON object on **stdin** - always includes `session_id`, `cwd`,
+- **Input:** Claude Code passes a JSON object on **stdin** - always includes `session_id`, `cwd` (it follows every
+  `cd`, so it is not the project root; take that from the `CLAUDE_PROJECT_DIR` environment variable, which in turn does not follow the agent into a worktree),
   `hook_event_name`; event-specific fields like `tool_name` + `tool_input` (tool events), `prompt`
   (UserPromptSubmit), `source` (SessionStart).
 - **Output / control:**
@@ -86,8 +87,14 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
   on `Stop` / `SubagentStop` (Claude Code ignores `onFailure` there anyway).
 - Keep it lean and readable.
 - If a hook already exists for that event, **extend it** rather than overwrite (add your check; keep theirs).
-- **`Stop` / `SubagentStop` only:** check `stop_hook_active` first and `sys.exit(0)` when it is true. Without
-  that guard the hook blocks the stop, the agent works, tries to stop again, is blocked again - a loop.
+- **`Stop` / `SubagentStop` only:** limit how often it blocks. Without a limit the hook blocks the stop, the agent
+  works, tries to stop again, is blocked again - a loop. Do not simply exit 0 when `stop_hook_active` is true: then
+  one blocked stop is all the user gets, and the agent can finish on red at its second try. Run the check every
+  time, count the blocks in a row in a small per-session file under the temp folder (start over when
+  `stop_hook_active` is false; for `SubagentStop`, one file per `agent_id`, because subagents share the session and
+  would reset each other's count), and after 5 let it stop with `exit 1` and a message that the check still fails.
+  Claude Code overrides the hook at 8 blocks in a row, so keep the limit below that. If the count cannot be saved,
+  do not block.
 
 > ### ⚠️ Running a project command from a hook (read this before writing one)
 >
@@ -127,7 +134,19 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
 >       env["PATH"] = os.pathsep.join(parts)
 >       return env
 >
->   root = Path(hook_input["cwd"])          # the project root Claude Code passes in
+>   def _checkout(path) -> list:
+>       """[top folder, shared .git folder] of the git checkout `path` is in; [] outside git."""
+>       r = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel", "--git-common-dir"],
+>                          capture_output=True, text=True)
+>       top, common = (r.stdout.splitlines() + ["", ""])[:2]
+>       return [Path(top).resolve(), (Path(path) / common).resolve()] if r.returncode == 0 else []
+>
+>   # The project folder. `cwd` moves when the agent runs `cd`, so it is only the fallback, except in a
+>   # worktree of the project: CLAUDE_PROJECT_DIR stays on the checkout the session started in.
+>   root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or hook_input["cwd"]).resolve()
+>   start, now = _checkout(root), _checkout(hook_input["cwd"])
+>   if start and now and start[1] == now[1]:
+>       root = now[0] / root.relative_to(start[0])
 >   result = subprocess.run(
 >       TEST_COMMAND, shell=True, capture_output=True, text=True,
 >       cwd=str(root), env=_project_env(root),
@@ -135,7 +154,7 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
 >   ```
 >   Put the command in a single named constant at the top of the file so the user can edit one obvious line.
 > - If the command must run from a **subdirectory** (a monorepo, or a project whose test config lives deeper -
->   e.g. `app/backend/`), ask for that, and pass it: `cwd=Path(hook_input["cwd"]) / "app/backend"`. Getting this
+>   e.g. `app/backend/`), ask for that, and pass it: `cwd=root / "app/backend"`. Getting this
 >   wrong produces a hook that always blocks, which the user will read as "hooks are broken."
 > - Hooks run in a **non-interactive shell** (no `~/.zshrc` / `~/.bashrc`), so a tool that is only on `PATH`
 >   via the user's shell profile works when tested by hand and fails inside the hook. Give it a `timeout` in
@@ -143,14 +162,15 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
 
 ### 5. Wire it into settings.json
 Edit `.claude/settings.json` (create it if absent). **Merge** into any existing `hooks` block - never clobber
-other events or other hooks on the same event. Use `${CLAUDE_PROJECT_DIR}` in the path. Shape:
+other events or other hooks on the same event. Use `${CLAUDE_PROJECT_DIR}` in the path, inside escaped quotes: without them a space in the
+project path makes the hook fail to start, and nothing says so. Shape:
 ```json
 {
   "hooks": {
     "PreToolUse": [
       { "matcher": "Edit|Write|Read|Bash",
         "hooks": [ { "type": "command",
-                     "command": "uv run ${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_tool_use_secrets.py",
+                     "command": "uv run \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_tool_use_secrets.py\"",
                      "onFailure": "block",
                      "timeout": 15 } ] }
     ]
@@ -193,7 +213,7 @@ Before you report done, confirm each of these is actually true - not just read:
 - [ ] Failure direction deliberate: **open** (errors exit 0) for most hooks, **closed** (errors exit 2 +
   `onFailure: "block"`) for a PreToolUse guard. Every intended block has a clear stderr reason.
 - [ ] Project command runs **verbatim, `shell=True`, project `cwd`, `_project_env()`** - never `sys.executable`.
-- [ ] `Stop` / `SubagentStop` honors **`stop_hook_active`**.
+- [ ] `Stop` / `SubagentStop` keeps checking after its first block, and **stops blocking at a fixed count** below 8.
 - [ ] `settings.json` **merged**, not overwritten; existing hooks still present.
 - [ ] **You ran it** both directions: exit 0 to allow, exit 2 to block.
 - [ ] The user got the plain-English explanation, a way to prove it, and the security note.

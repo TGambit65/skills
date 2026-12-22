@@ -84,6 +84,12 @@ fi
 # --- 1. empty is not pass ----------------------------------------------------
 [ -s "$LOG" ] || fail "the gate log is empty - the validation run produced no output at all"
 
+# WHICH COMMIT all of this is about, written by validate-pr next to the log. Without it
+# "passed" is a statement about a branch NAME, and whatever is pushed to that name later
+# would inherit the verdict.
+VALIDATED_SHA="$(cat "$(dirname "$LOG")/validated.sha" 2>/dev/null || true)"
+[ -n "$VALIDATED_SHA" ] || fail "no validated.sha next to the gate log - nothing says which commit these checks ran on"
+
 # WHICH step stopped the run, if one did. The marker assertions below run in a fixed
 # order and not in run order, so a suite that died at an early step was reported as
 # "APP_STARTED absent - the app never started": true, and about four steps downstream of
@@ -201,6 +207,19 @@ if [ -n "$ASSUMPTIONS" ]; then
   echo "GATE_NOTE: this change rests on $(printf '%s' "$ASSUMPTIONS" | grep -c .) recorded assumption(s); auto-merge refused, a human decides."
 fi
 
+# --- 3c. the checks an UNATTENDED merge needs ---------------------------------
+# A gate with no holdout and no deliberate defects still passes, and should: that is where
+# every factory starts, and a person reading the diff makes up for it. Nobody reads it at
+# level 3. So these markers do not fail the gate, they decide whether it may merge alone.
+UNPROVEN=""
+for MARKER in ${FACTORY_AUTOMERGE_MARKERS:-}; do
+  grep -q "$MARKER" "$LOG" || UNPROVEN="$UNPROVEN $MARKER"
+done
+if [ -n "$UNPROVEN" ]; then
+  AUTOMERGE_ALLOWED=0
+  echo "GATE_NOTE: absent from the run log:$UNPROVEN. Those checks did not run, so auto-merge is refused."
+fi
+
 # --- 4. the verdict ----------------------------------------------------------
 [ -s "$VERDICT" ] || fail "verdict file is empty or missing - the judge step produced nothing, which is not an approval"
 python -c "import json,sys;json.load(open(sys.argv[1]))['verdict']" "$VERDICT" \
@@ -211,8 +230,16 @@ SUMMARY=$(python -c "import json,sys;print(json.load(open(sys.argv[1])).get('sum
 
 case "$DECISION" in
   approve)
+    # The commit this verdict covers. merge.sh merges exactly this one or nothing.
+    VALIDATED_KEY="$(printf '%s' "$PR_FILE" | tr '/.:\\' '----')"
+    mkdir -p .factory/validated
+    printf '%s\n' "$VALIDATED_SHA" > ".factory/validated/$VALIDATED_KEY.sha" \
+      || fail "the gate passed but the validated commit could not be recorded"
+
     if [ "$AUTOMERGE_ALLOWED" -eq 0 ]; then
-      python factory/state.py set "$PR_FILE" state=passed \
+      # `held`, NOT `passed`. `passed` means "the dispatcher may merge this", so a held PR
+      # written as `passed` was merged by the next level 3 tick, and the hold was a comment.
+      python factory/state.py set "$PR_FILE" state=held \
         || fail "the gate passed but the verdict could not be recorded on $PR_FILE"
       {
         echo "## Factory Gate: PASS, merge HELD"
@@ -234,17 +261,20 @@ case "$DECISION" in
           echo "Auto-merge is also refused because $UNCAL claim(s) have no calibrated threshold:"
           echo "$UNCAL_DETAIL"
         fi
+        if [ -n "$UNPROVEN" ]; then
+          echo "Auto-merge is also refused because these checks did not run:$UNPROVEN"
+        fi
         echo ""
         echo "- e2e steps asserted: $STEPS (floor $FLOOR)"
         echo "- deliberate defects caught: $MC/$MT"
         echo ""
-        echo "This is not a failure and re-running will not change it. It clears when the"
-        echo "lock files are calibrated against a build a human has actually used, which is"
-        echo "deliberately a human decision. Until then the PR waits for a human to merge it."
+        echo "This is not a failure and re-running will not change it. The PR waits until a"
+        echo "person merges it, on GitHub or with \`bash factory/merge.sh $PR_FILE --human\`."
       } | note || true
       HELD_WHY=""
       [ -n "$ASSUMPTIONS" ] && HELD_WHY="a recorded assumption"
       [ "$UNCAL" -gt 0 ] && HELD_WHY="${HELD_WHY:+$HELD_WHY and }uncalibrated locks"
+      [ -n "$UNPROVEN" ] && HELD_WHY="${HELD_WHY:+$HELD_WHY and }checks that did not run:$UNPROVEN"
       echo "GATE_PASS_HELD pr=$PR_FILE  (markers green, verdict approve, auto-merge held: ${HELD_WHY:-unknown})"
       exit 0
     fi
@@ -258,7 +288,21 @@ case "$DECISION" in
     MUT_NOTE=""
     [ "$MT" -gt 0 ] && MUT_NOTE=", mutations $MC/$MT"
     echo "GATE_PASS pr=$PR_FILE  markers green, e2e steps=$STEPS$MUT_NOTE"
-    bash factory/merge.sh "$PR_FILE" || fail "merge failed - leaving the PR for a human"
+    # THE DIAL, asked here as well as in the dispatcher. This script used to merge at every
+    # level, so at 2 ("you merge everything yourself") the gate merged for you.
+    if [ "${FACTORY_AUTONOMY:-0}" -lt 3 ]; then
+      echo "GATE_PASS_WAITING pr=$PR_FILE  FACTORY_AUTONOMY=${FACTORY_AUTONOMY:-0}: a person merges below level 3."
+      echo "  Merge it on GitHub, or run: bash factory/merge.sh $PR_FILE --human"
+      exit 0
+    fi
+    MERGE_RC=0
+    bash factory/merge.sh "$PR_FILE" || MERGE_RC=$?
+    case "$MERGE_RC" in
+      0) : ;;
+      5) echo "GATE_REQUEUED pr=$PR_FILE  the branch or its base moved; it will be validated again" ;;
+      6) echo "GATE_PASS_WAITING pr=$PR_FILE  GitHub has not worked out yet if it can merge; the next tick asks again" ;;
+      *) fail "merge failed - leaving the PR for a human" ;;
+    esac
     ;;
   request_changes)
     # HAND THE FINDINGS FORWARD, to a path that outlives this run.

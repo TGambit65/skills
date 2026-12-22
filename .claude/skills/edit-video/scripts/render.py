@@ -19,11 +19,15 @@ import glob, os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import ws
 
-HF = "hyperframes@" + os.environ["HYPERFRAMES_VERSION"] if os.environ.get("HYPERFRAMES_VERSION") else "hyperframes"
-# Pin the renderer for a project in progress: a release published mid-project can 404 (ETARGET) or render differently.
+# Always one exact version. `npx -y hyperframes` would download and run whatever was published last, several times a day.
+# HYPERFRAMES_VERSION overrides it; raise the default here after a test render.
+HF = "hyperframes@" + (os.environ.get("HYPERFRAMES_VERSION") or "0.10.46")
+
+NPX = shutil.which("npx") or "npx"          # npx.cmd on Windows, which needs its full name without a shell
 
 def sh(cmd, cwd=None):
-    r = subprocess.run(cmd, cwd=cwd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """Run an argument list, never a shell string: a workspace path or name may hold a space, `$` or a quote."""
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return r.stdout + r.stderr
 
 def render_one(proj, fps, qual, out):
@@ -32,7 +36,7 @@ def render_one(proj, fps, qual, out):
     two full-length runs, ~2 h, each "rendered" and left the previous 4-minute section). Remove it; keep the log."""
     t0 = time.time()
     if os.path.exists(out): os.remove(out)
-    r = sh(f'npx -y {HF} render . --fps {fps} --quality {qual} --output "{out}"', cwd=proj)
+    r = sh([NPX, "-y", HF, "render", ".", "--fps", str(fps), "--quality", qual, "--output", out], cwd=proj)
     open(out[:-4] + ".log", "w", encoding="utf-8").write(r)
     if not os.path.exists(out) or os.path.getmtime(out) < t0: sys.exit(f"render failed ({out}):\n" + r[-2000:])
     return time.time() - t0
@@ -70,13 +74,14 @@ def chunked(proj, name, fps, qual, out, D, secs, only=None):
         open(os.path.join(cd, "index.html"), "w", encoding="utf-8").write(h)
         po = os.path.join(cd, "out", f"chunk.mp4"); os.makedirs(os.path.dirname(po), exist_ok=True)
         el = render_one(cd, fps, qual, po)
-        got = float(sh(f'ffprobe -v error -show_entries format=duration -of csv=p=0 "{po}"'))
+        got = float(sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", po]))
         print(f"  chunk {k}: {a:8.2f}-{b:8.2f}s rendered in {el:.0f}s ({got:.2f}s)", flush=True); parts.append(po)
-    lst = os.path.join(root, "concat.txt"); open(lst, "w").write("".join(f"file '{p.replace(os.sep, '/')}'\n" for p in parts))
+    lst = os.path.join(root, "concat.txt"); quoted = [p.replace(os.sep, "/").replace("'", "'\\''") for p in parts]
+    open(lst, "w", encoding="utf-8").write("".join(f"file '{p}'\n" for p in quoted))
     vid = os.path.join(root, "video.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-map", "0:v:0", "-c", "copy", vid], check=True)
-    m0 = os.path.join(proj, media[0]) if media else None             # the page's audio is the clean cut's (face.mp4)
-    if os.path.exists(out): os.remove(out)
+    vo = re.search(r'<audio\b[^>]*\bid="vo"[^>]*>', html); vo = re.search(r'\bsrc="([^"]+)"', vo.group(0)) if vo else None
+    m0 = os.path.join(proj, vo.group(1) if vo else "face.mp4")       # the page's own audio track, not the first media file by name
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", vid, "-i", m0, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                     "-t", f"{D:.6f}", "-movflags", "+faststart", out], check=True)
 
@@ -92,20 +97,21 @@ def main():
     missing = sorted({s for s in re.findall(r'src="([^"]+)"', html) if "://" not in s and not s.startswith("data:")
                       and not os.path.exists(os.path.join(proj, s))})
     if missing: sys.exit(f"missing assets in {proj}: {missing}")
-    lint = sh(f'npx -y {HF} lint "{proj}"')
+    lint = sh([NPX, "-y", HF, "lint", proj])
     errs = re.findall(r"✗.*", lint); summary = re.findall(r"◇.*", lint)
     print("lint:", summary[-1] if summary else lint[-300:])
     for e in errs: print("  ", e)
     if errs: sys.exit("fix lint errors first")
     if "--skip-inspect" not in a:
-        ins = sh(f'npx -y {HF} inspect "{proj}" --samples 60')
+        ins = sh([NPX, "-y", HF, "inspect", proj, "--samples", "60"])
         bad = [l for l in ins.splitlines() if re.match(r"\s*(✗|⚠)", l) and "mark" not in l and "path:nth-of-type" not in l]
         print("inspect:", "clean" if not bad else f"{len(bad)} findings")
         for l in bad[:15]: print("  ", l.strip()[:220])
     html = open(os.path.join(proj, "index.html"), encoding="utf-8").read()
     D = float(re.search(r'data-composition-id="[^"]+"[^>]*data-duration="([\d.]+)"', html).group(1))
-    t0 = time.time(); fps = int(a[a.index("--fps") + 1]) if "--fps" in a else cfg["fps"]
+    t0 = time.time(); fps = int(a[a.index("--fps") + 1]) if "--fps" in a else int(cfg["fps"])
     only = {int(x) for x in a[a.index("--only") + 1].split(",")} if "--only" in a else None
+    if os.path.exists(out): os.remove(out)                           # a failed chunk must not leave the previous render behind
     if D > secs * 1.25: chunked(proj, name, fps, qual, out, D, secs, only)
     else: render_one(proj, fps, qual, out)
     print(f"rendered {out} in {time.time() - t0:.0f}s")

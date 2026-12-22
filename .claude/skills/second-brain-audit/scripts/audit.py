@@ -25,7 +25,8 @@ HEURISTICS (exactly what is counted, so a reader can predict a zero)
    **more than one file** (one file is enough when the folder holds <= 2 files).
    A single page listing "$2,800 in May, $3,200 in June" is history, and history
    is supposed to look like that. Amounts are compared like with like: /mo, /yr,
-   /hr and one-time sums are separate buckets, and "$22k" equals "$22,000".
+   /hr and one-time sums are separate buckets, and "$22k" equals "$22,000"
+   ("$1.2M" and "$3 billion" are read too).
    A subject is the page's own name (per-subject pages), a bolded lead
    ("- **Retainer**: ..."), or a --subject term found in the line.
 2. SAME-KEY CONFLICT ON ONE PAGE. On a per-subject page, a `Key: value` bullet
@@ -44,6 +45,11 @@ HEURISTICS (exactly what is counted, so a reader can predict a zero)
    A heading that starts exactly `## Current State` is exempt.
 4. DATING. Share of bullets on non-journal pages that carry a YYYY-MM-DD or
    "Mon D" date.
+NOT READ: files a memory tool manages (a folder holding `.agent-memory/`, plus the
+MEMORY.md and memory/ beside it) and this skill's own findings file. The report
+counts the managed ones. Folders that hold packages, caches or deleted notes
+(node_modules, .venv, .trash, .obsidian and the like) are skipped too.
+
 5. NEAR-MISS SUBJECTS. Page-named subjects whose names are >= 86% similar
    (difflib ratio). Reported only, never merged.
 
@@ -59,18 +65,22 @@ import argparse
 import difflib
 import io
 import json
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"
 
 if hasattr(sys.stdout, "buffer"):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
-MONEY = re.compile(r"\$\s?\d(?:[\d,]*\d)?(?:\.\d+)?\s*k?(?:\s*/\s*(?:mo|month|yr|year|hr|hour))?",
-                   re.I)
+# The size letter must end there: "$5k" is 5,000, "$5 kids" is $5 and a word.
+SIZE = r"(?:\s*(?:k|thousand|mm?|million|bn?|billion)\b)?"
+MULTIPLIER = {"": 1, "k": 1e3, "t": 1e3, "m": 1e6, "b": 1e9}
+MONEY = re.compile(r"\$\s?\d(?:[\d,]*\d)?(?:\.\d+)?" + SIZE +
+                   r"(?:\s*/\s*(?:mo|month|yr|year|hr|hour))?", re.I)
 RECURRING = re.compile(r"/\s*(?:mo|month|yr|year|hr|hour)", re.I)
 
 
@@ -86,12 +96,11 @@ def money_value(raw: str) -> tuple[float, str] | None:
     the real unit matters too: an hourly rate printed as '/mo' is a wrong answer
     dressed as a finding.
     """
-    m = re.match(r"\$\s?([\d,]*\d)(\.\d+)?\s*(k?)", raw, re.I)
+    m = re.match(r"\$\s?([\d,]*\d)(\.\d+)?(" + SIZE + ")", raw, re.I)
     if not m:
         return None
     amount = float(m.group(1).replace(",", "") + (m.group(2) or ""))
-    if m.group(3).lower() == "k":
-        amount *= 1000
+    amount = round(amount * MULTIPLIER[m.group(3).strip().lower()[:1]], 2)
     u = RECURRING.search(raw)
     unit = UNIT.get(u.group(0).strip("/ ").lower(), "") if u else ""
     return amount, unit
@@ -116,8 +125,9 @@ DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|"
 LOG_HEADING = re.compile(r"^##+\s+(Log|History|Timeline|Archive)\b", re.I)
 DATE_NAMED = re.compile(r"^\d{4}[-_]\d{2}([-_]\d{2})?$")
 
-KEY = re.compile(r"^-\s*(?:\(?[^)]{0,24}\)?\s*)?\*\*(.+?)\*\*")
-BULLET = re.compile(r"^\s*-\s+\S")
+KEY = re.compile(r"^[-*+]\s*(?:\(?[^)]{0,24}\)?\s*)?\*\*(.+?)\*\*")
+# Markdown takes `-`, `*` and `+`. Three or more alone on a line draw a rule instead.
+BULLET = re.compile(r"^\s*(?!(?:[-*]\s*){3,}$)[-*+]\s+\S")
 FENCE = re.compile(r"^\s*```")
 SCHEMA_STATE = re.compile(r"^##\s+Current State\b", re.M | re.I)
 SCHEMA_LOG = re.compile(r"^##\s+Log\b", re.M | re.I)
@@ -139,7 +149,7 @@ NOT_A_SUBJECT = {"index", "readme", "memory", "claude", "soul", "user", "schema"
 # `- [date] [**]Key[**] [(date)]: value`. The key must start with a letter, hold no
 # colon, and stay short: a long "key" is a sentence with a colon in it.
 KV = re.compile(
-    r"^(\s*)-\s+(?:\(?(?:\d{4}-\d{2}-\d{2})\)?\s*)?"
+    r"^(\s*)[-*+]\s+(?:\(?(?:\d{4}-\d{2}-\d{2})\)?\s*)?"
     r"(?:\*\*)?([A-Za-z][A-Za-z0-9 /&'().-]{0,31}?)(?:\*\*)?"
     r"\s*(?:\((?:\d{4}-\d{2}-\d{2}|[^)]{0,24})\))?\s*:\s+(.+?)\s*$")
 
@@ -216,12 +226,42 @@ def iter_lines(text: str):
             yield i, line
 
 
+def is_managed(p: Path, seen: dict[Path, bool]) -> bool:
+    """True when an Agent Memory folder owns this file: `.agent-memory/`, and the
+    `MEMORY.md` and `memory/` beside it. That tool hides any record edited by hand, so
+    its files are not this skill's to correct. Folders above the notes count too."""
+    for d in p.parents:
+        if d not in seen:
+            seen[d] = (d / ".agent-memory").is_dir()
+        if seen[d]:
+            first = p.relative_to(d).parts[0]
+            if first in ("memory", ".agent-memory") or p == d / "MEMORY.md":
+                return True
+    return False
+
+
+# Copied-in packages, caches and deleted notes. They are not what the agent is told.
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".cache",
+             ".mypy_cache", ".pytest_cache", ".obsidian", ".trash"}
+
+
+def note_files(root: Path) -> list[Path]:
+    found = []
+    for here, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        found += [Path(here, n) for n in names if n.endswith(".md")]
+    return sorted(found)
+
+
 def scan(root: Path, extra: list[str]):
     # The skill's own report (phase 8) quotes stale claims verbatim, so a later run
     # would read them as live values and contradict itself. Skip it by name.
     """Read every markdown note under root and collect the raw material every heuristic needs."""
-    files = sorted(p for p in root.rglob("*.md")
-                   if ".git" not in p.parts and not p.name.startswith("second-brain-audit"))
+    found = [p for p in note_files(root) if not p.name.startswith("second-brain-audit")]
+    owner: dict[Path, bool] = {}
+    managed = [p for p in found if is_managed(p, owner)]
+    skip = set(managed)
+    files = [p for p in found if p not in skip]
 
     # Pass 1: the subject vocabulary, taken from the names of per-subject pages.
     vocab: dict[str, str] = {}
@@ -233,6 +273,11 @@ def scan(root: Path, extra: list[str]):
     for t in extra:
         vocab[norm(t)] = t
         named.add(norm(t))
+
+    # Looked up by phrase, not by trying every page name against every line: that was
+    # pages x lines, and took 15 s on 1,500 pages.
+    lengths = sorted({len(v.split()) for v in vocab})
+    stems = {v: re.compile(rf"\b{re.escape(v)}\w*") for v in named if v}
 
     subjects: dict[str, list] = defaultdict(list)
     # (file, heading path, parent bullet, key) -> [{line, value, raw}]
@@ -330,21 +375,23 @@ def scan(root: Path, extra: list[str]):
                     keys.add(k)
             if own:
                 keys.add(own)
-            low = " " + norm(line) + " "
-            for v in vocab:
-                # a named --subject matches as a word prefix ("tax" finds "taxes");
-                # a page-derived subject must match whole, or "ai" would match everything.
-                if f" {v} " in low or (v in named and re.search(rf"\b{re.escape(v)}\w*", low)):
-                    keys.add(v)
+            low = norm(line)
+            toks = low.split()
+            # a named --subject matches as a word prefix ("tax" finds "taxes");
+            # a page-derived subject must match whole, or "ai" would match everything.
+            for n in lengths:
+                keys.update(v for v in (" ".join(toks[i:i + n]) for i in range(len(toks) - n + 1))
+                            if v in vocab)
+            keys.update(v for v, pattern in stems.items() if pattern.search(low))
 
-            for k in keys:
+            for k in sorted(keys):
                 subjects[k].append(
                     {"file": rel, "line": lineno, "money": money, "status": status,
                      "text": line.strip()[:108]})
 
     return (files, subjects, bullets, dated, durable_bullets, durable_dated,
             finished_open, schema_pages, words, vocab, money_seen, journal_files,
-            kv_seen)
+            kv_seen, managed)
 
 
 def key_conflicts(kv_seen: dict) -> list[dict]:
@@ -421,14 +468,18 @@ def near_misses(subjects: dict, vocab: dict) -> list[tuple[str, str]]:
     Restricted to subjects that own a page. Arbitrary bolded leads produce pairs
     like '10 active drafts' ~ '17 active drafts', which is noise."""
     keys = sorted(k for k in subjects if len(subjects[k]) > 1 and k in vocab)
-    pairs = []
+    pairs: list[tuple[str, str]] = []
     for i, a in enumerate(keys):
+        sm = difflib.SequenceMatcher(None, "", a)       # it caches its second sequence
         for b in keys[i + 1:]:
             if abs(len(a) - len(b)) > 12:
                 continue
-            if 0.86 <= difflib.SequenceMatcher(None, a, b).ratio() < 1.0:
+            sm.set_seq1(b)
+            if sm.quick_ratio() >= 0.86 and 0.86 <= sm.ratio() < 1.0:
                 pairs.append((a, b))
-    return pairs[:10]
+                if len(pairs) == 10:
+                    return pairs
+    return pairs
 
 
 def main() -> int:
@@ -455,10 +506,10 @@ def main() -> int:
         return 2
 
     (files, subjects, bullets, dated, dur_b, dur_d,
-     fin_open, schema, words, vocab, money_seen, journals, kv_seen) = scan(root, a.subject)
+     fin_open, schema, words, vocab, money_seen, journals, kv_seen, managed) = scan(root, a.subject)
     conts = contradictions(subjects, min_files=1 if len(files) <= 2 else 2)
     kconf = key_conflicts(kv_seen)
-    always = [s.replace("\\", "/").lower().lstrip("./") for s in a.always_loaded]
+    always = [re.sub(r"^(?:\./)+", "", s.replace("\\", "/").lower()) for s in a.always_loaded]
 
     def in_always(h):
         # Match whole path components: `MEMORY.md` names memory.md anywhere in the
@@ -477,6 +528,10 @@ def main() -> int:
     # Names that point at no scanned file. Computed before the JSON branch so a JSON
     # consumer can tell "always-loaded file has no conflicts" from "never looked at it".
     unmatched = [al for al in always if not any(f == al or f.endswith("/" + al) for f in rels)]
+    managed_rels = [str(p.relative_to(root)).replace("\\", "/") for p in managed]
+    managed_always = [al for al in unmatched
+                      if any(f.lower() == al or f.lower().endswith("/" + al) for f in managed_rels)]
+    unmatched = [al for al in unmatched if al not in managed_always]
 
     if a.json:
         print(json.dumps({
@@ -488,11 +543,17 @@ def main() -> int:
             "key_conflicts_in_always_loaded": len(hot_keys),
             "finished_but_open": len(fin_open), "schema_pages": len(schema),
             "always_loaded_unmatched": unmatched,
+            "managed_files_skipped": len(managed_rels),
+            "always_loaded_managed": managed_always,
             "coverage_warnings": (
                 [{"code": "always_loaded_unmatched", "names": unmatched,
                   "meaning": "these --always-loaded names matched no scanned file, so the "
                              "*_in_always_loaded counts do not cover them"}]
-                if unmatched else []),
+                if unmatched else []) + (
+                [{"code": "managed_files_skipped", "names": managed_rels[:25],
+                  "meaning": "a memory tool (Agent Memory) manages these files, so they were not "
+                             "read and no count covers them; correct them through that tool"}]
+                if managed_rels else []),
             "detail": [dict({k: c[k] for k in ("subject", "kind", "values")},
                             files=sorted({h["file"] for h in c["hits"]})) for c in conts[:25]],
             "key_conflict_detail": [
@@ -598,6 +659,12 @@ def main() -> int:
         blind.append(f"{which} matched a file under the notes\n"
                      "    folder, so the ALWAYS LOADED marks above are absent for them. Check\n"
                      "    the spelling, or pass the path relative to the notes folder.")
+    if managed_rels:
+        extra = (f" That includes {', '.join(managed_always)}, which\n    your agent loads every session: read it "
+                 "in phase 2." if managed_always else "")
+        blind.append(f"{len(managed_rels)} file(s) belong to a memory tool (Agent Memory) and were not\n"
+                     f"    read.{extra} Correct them through that tool: it hides records\n"
+                     "    edited by hand.")
     if blind:
         print(f"\n{'-' * W}\n  COVERAGE WARNING: a low count above may mean 'not visible',\n"
               f"  not 'not present'.\n{'-' * W}")

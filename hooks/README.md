@@ -1,6 +1,7 @@
 # Hooks
 
-Six hooks I actually run, as copy-in files, plus the test corpus that keeps them honest.
+Six hooks I actually run, as copy-in files, plus the test corpus that keeps them honest and a honeytoken tripwire in
+[`honeytokens/`](honeytokens/).
 
 A rule *asks* the agent to behave. A hook **guarantees** it. Your rules file is guidance the model reads,
 weighs against everything else in context, and follows most of the time. A hook is code the harness runs on a
@@ -40,12 +41,13 @@ Rules got ignored. Guards did not.
 | File | Event | What it does | Blocks? | On its own crash |
 |---|---|---|---|---|
 | `pre_tool_use_secrets.py` | **PreToolUse** | Refuses the routes to a credential it can see: env files, ssh keys, `.pem`/`.key`, `.aws`, `.netrc`, `.npmrc`, dumping the process environment, credential CLIs (`gh auth token`, `vault read`), and the obvious ways of hiding the filename (globs, braces, `$VAR`, `$(...)`, `base64 -d`, `xargs cat`, `eval`). Refuses irreversible mass deletes: `rm -rf`, `find -delete`, `git clean -f`, `git reset --hard`, `git push --force`. Committed `.env.example` and `rm -rf node_modules` are allowed. | **Yes** | **Fails closed** |
-| `pre_tool_use_dependencies.py` | **PreToolUse** | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies this session. | **Yes** (or injects) | Fails open |
+| [`honeytokens/`](honeytokens/) | **PostToolBatch** + PreToolUse + UserPromptSubmit | Fake keys as tripwires. The moment one shows up in anything the agent read, it stops before the model gets another turn and the session locks. Catches what slips past a blocking hook. It has its own installer and tests. | **Yes** | Fails open, **loudly** (exit 1) |
+| `pre_tool_use_dependencies.py` | **PreToolUse** + PostToolUse (Read) | Declared file coupling, enforced. The agent cannot edit a file until it has read that file's dependencies, from first line to last, this session. That is `MODE = "block"`. `MODE = "context"` lets the edit through and hands the agent the first 2,000 characters of each dependency instead, which then counts as read. | **Yes** (or injects) | Fails open |
 | `post_tool_use_log.py` | **PostToolUse** | Appends one JSONL line per tool call to `logs/agent-actions.jsonl`, with credential-shaped values scrubbed. A greppable audit trail of everything the agent did. | No | Fails open |
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. | No | Fails open |
-| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures. Green-because-the-tests-changed (or vanished) also blocks. | **Yes** | Fails open, **loudly** (exit 1) |
-| `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. | No | Fails open |
-| `_test_hooks.py` | - | 403 payloads with the exit code each hook must produce. Run it after every edit. | - | - |
+| `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures, up to five times in a row (`MAX_BLOCKS`). After that the agent may finish on red, and you see an error that says so. Green-because-the-tests-changed (or vanished) also blocks, with the same limit; then you get the list of changed tests, and it is yours to accept or undo. | **Yes** | Fails open, **loudly** (exit 1) |
+| `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. It runs beside the test gate, so it also fires when the gate sends the agent back to work. | No | Fails open |
+| `_test_hooks.py` | - | Several hundred payloads with the exit code each hook must produce. Run it after every edit. | - | - |
 
 That split is the mental model: **pre = gate, post = log.** Pre-hooks fire before the action, so they can stop
 it. Post-hooks fire after, so all they can do is observe and react.
@@ -90,7 +92,7 @@ Never trust a hook you have only read. A hook that always blocks and a hook that
 until the moment one of them fires wrong. The corpus does this for you:
 
 ```bash
-python3 .claude/hooks/_test_hooks.py        # every hook, 403 payloads, expected exit code per payload
+python3 .claude/hooks/_test_hooks.py        # every hook, expected exit code per payload
 python3 .claude/hooks/_test_hooks.py -v     # show what each hook said on stderr
 ```
 
@@ -203,16 +205,25 @@ Each of these is a line in the `EDIT THESE` block and a `[decision]` case in the
   to disable the hook. So `rm -rf` passes when *every* target is relative, has no `..`, no variable, and its
   first or last path component is a regenerable name: `node_modules`, `dist`, `build`, `coverage`,
   `__pycache__`, `.pytest_cache`, `*.egg-info`, `package-lock.json`, and a few more (`RM_SAFE_TARGETS`).
-  `rm -rf /`, `~`, `*`, `src`, `$DIR`, `node_modules/../src` and `rm -rf dist src` all still block. If you have
-  a source directory literally called `build` or `out`, remove it from the tuple.
+  `rm -rf /`, `~`, `*`, `src`, `$DIR`, `node_modules/../src` and `rm -rf dist src` all still block. Names that are
+  also ordinary source folders (`build`, `out`, `target`, ...) are not trusted below `src/`, `lib/` and the like, so
+  `packages/web/dist` passes and `src/build` does not (`RM_AMBIGUOUS_TARGETS`, `SOURCE_DIRS`). If you have a source
+  directory literally called `build` or `out` at the root, remove it from `RM_SAFE_TARGETS`.
 - **Which destructive commands belong in a secrets guard.** The rule I used: anything that irreversibly
   destroys work or history without a prompt. In: `rm -rf` and its spellings (`-fr`, `-r -f`, `--recursive
   --force`, `yes | rm -r`, `sh -c "rm -rf"`), `find -delete`, `find -exec rm`, `xargs rm`, `git clean -f`
   (it deletes ignored files, which is where `.env` lives), `git reset --hard`, `git checkout -- .` /
-  `git restore .`, `git push --force` / `+ref` / `--delete`, `git reflog expire`, `shutil.rmtree`, `DROP TABLE`.
-  Out, deliberately: `git branch -D` and `git stash drop` (the reflog recovers them), single-file
+  `git restore .`, `git push --force` / `+ref` / `--delete` / `--mirror`, `git checkout -f`,
+  `git switch --discard-changes`, `git stash clear`, `git reflog expire`, `shutil.rmtree`, `DROP TABLE`.
+  Out, deliberately: `git branch -D` (the reflog recovers it), `git stash drop` (git prints the dropped commit, and
+  `git stash apply <commit>` brings it back until git cleans up; no reflog lists it), single-file
   `git checkout -- path`, `git restore --staged .` (only unstages), `git push --force-with-lease` (the safe
   form), `rm -r` without `-f` (it prompts).
+- **Text about a secret is allowed.** The quoted message of `git commit -m` and the title and body of `gh pr create`
+  are prose, so they may mention `.env`. A message with a `$` or a backtick in it is checked like any other command.
+- **Asking whether a key file exists is allowed.** `stat server.key`, `ls certs/*.pem` and `test -f server.key`
+  pass as plain commands. With a pipe, a variable or a substitution in the same command they block, because
+  those can turn the name into a read.
 - **`.pem` blocks public certificates too.** `openssl x509 -in cert.pem` is a known false positive; the
   extension does not say which half it is. Rename public certs `.crt` or drop `pem` from `_KEY_EXTS` (in the
   "POLICY TABLES" section of the hook, not the `EDIT THESE` block).
@@ -244,7 +255,7 @@ These are not bugs in the regex. They are the reasons layers 1 and 2 exist.
   fail.
 - **Committed secrets in history.** `git log -p` over a repo that once committed `.env` prints it. Rotate them.
 
-## The seven things that will bite you
+## The eight things that will bite you
 
 **1. The venv trap.** This is the one that wastes an afternoon. A hook runs under `uv run` in a throwaway
 environment that has none of your project's packages, and it is not your shell, so your project's `.venv` was
@@ -267,14 +278,21 @@ when you are not, with nothing on screen to tell you otherwise.
 **5. A `Stop` hook without a loop guard will spin.** It blocks the stop, the agent works, tries to stop, gets
 blocked again. Claude Code caps this at **eight consecutive blocks** and then overrides the hook and ends the
 turn with a warning, so it is a bounded spin rather than a true infinite loop, but you have still burned eight
-turns going nowhere. Read `stop_hook_active` from the payload and stand down when it is true. Both `Stop` hooks
-here do.
+turns going nowhere. Limit it. The simple way is to stand down when `stop_hook_active` is true, but then one
+blocked stop is all you get, and the agent can finish on red at its second try. `stop_tests_must_pass.py` keeps
+testing, counts its blocks in a row, and stands down after five.
 
-**6. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
+**6. `cwd` is not the project root.** It follows every `cd` the agent makes. Take the root from the
+`CLAUDE_PROJECT_DIR` environment variable, which Claude Code sets for every hook, and use `cwd` only as a fallback.
+Otherwise a hook stops finding its config, or runs your tests in the wrong folder, as soon as the agent changes folder.
+The exception is a git worktree the agent enters during the session: the variable keeps pointing at the first checkout.
+`_project_root` in `stop_tests_must_pass.py` handles both.
+
+**7. Hooks run in a non-interactive shell.** No `~/.zshrc`, no `~/.bashrc`. A tool that is only on `PATH`
 because of your shell profile works when you test by hand and fails when the hook runs it. And if your profile
 prints anything at startup, that text mixes into the hook's stdout and breaks JSON parsing.
 
-**7. A space in your project path breaks every hook, silently.** `uv run ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py`
+**8. A space in your project path breaks every hook, silently.** `uv run ${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py`
 splits on the space, the command fails, and because a failed hook command is a *non-blocking* error, the agent
 carries on with no guard at all. Quote it: `uv run "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.py"`. The example
 settings do. The same silent-allow happens if `uv` is missing - run `claude --debug` once after installing and

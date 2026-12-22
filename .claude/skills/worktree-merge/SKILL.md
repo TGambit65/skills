@@ -44,7 +44,8 @@ linter). Do not hardcode `pytest`/`mypy`/`pyright` — use whatever this repo ac
 2. **Create one integration branch** off the current branch, named for the set (e.g. `integration-<first>`, with a
    short suffix if there are several — keep it filesystem-safe). This is where merges are tested; the main line
    stays untouched until the end. Record where it will land, so a resumed run knows:
-   `git config branch.<integration>.integrationTarget <original>`. (Already on an `integration-*` branch from an
+   `git config branch.<integration>.integrationTarget <original>`, and where that branch is now:
+   `git config branch.<integration>.integrationBase "$(git rev-parse <original>)"`. (Already on an `integration-*` branch from an
    interrupted run? Reuse it, with the original from step 1, and continue with the branches not yet merged
    instead of creating another.)
 
@@ -58,8 +59,18 @@ linter). Do not hardcode `pytest`/`mypy`/`pyright` — use whatever this repo ac
 4. **Full validation** once all branches are merged: run the project's complete detected suite (tests + type
    checks + lint). Any failure → report it and roll back; nothing reaches the main line red.
 
-5. **Merge the integration branch into the original branch** (`git checkout <original>`, then `--no-ff`), then
-   delete the integration branch (`git branch -d`, which also drops its `integrationTarget` entry).
+5. **Check that the original branch hasn't moved, then merge.**
+   - `git checkout <original>` first. While it is checked out here, git won't check it out in another worktree.
+   - `git rev-parse HEAD` must print the commit recorded in step 2
+     (`git config --get branch.<integration>.integrationBase`). If nothing was recorded (an older run), compare
+     `git merge-base <original> <integration>` instead.
+   - **If it differs**, another worktree or session committed to it, and the suite never ran on that mix. Keep the
+     commit that `git rev-parse` just printed: `git checkout <integration>`, merge that commit (not the branch name,
+     which can move again), record the same commit as `integrationBase`, and repeat step 4 and this check.
+   - **If it matches**, `git merge --no-ff <integration>` right away, then `git rev-parse HEAD^1`: it must print the
+     recorded commit too. If it doesn't, someone committed in that moment: don't undo anything, run the full suite
+     again on the result and tell the user.
+   - Delete the integration branch (`git branch -d`, which also drops both entries).
 
 6. **Offer cleanup** — ask the user (AskUserQuestion where available; otherwise a plain question, and wait for the
    answer): remove the N worktrees and delete their feature branches, or keep them. On yes, for each branch:

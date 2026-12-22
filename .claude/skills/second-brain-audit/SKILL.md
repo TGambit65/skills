@@ -44,6 +44,12 @@ Then establish two things:
 2. **What the agent reads on every session.** `CLAUDE.md`, a `MEMORY.md`, a system prompt
    file, whatever loads automatically. If the user does not know, say so and run without it.
 
+**Leave tool-managed memory alone.** Some memory tools verify their files and hide any record that was edited by hand.
+Agent Memory is one: a folder that contains `.agent-memory/` belongs to it, together with the `MEMORY.md` and
+`memory/` beside it. Never edit, convert or re-date those files, in this skill or in `second-brain-fix`. `audit.py`
+skips them and says so. If the agent loads that `MEMORY.md` every session, still read it in phase 2, report what looks
+stale, and have the user correct it through the tool's own propose and approve steps.
+
 Name daily-notes-only out loud: dated notes are an **event log**, and what is missing is
 any place that says what is true *now*. Do not tell them to restructure their journal.
 

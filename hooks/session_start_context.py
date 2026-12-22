@@ -46,6 +46,7 @@ MAX_CHARS = 4000
 # ============================================================================
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -62,7 +63,8 @@ def _git(args, cwd) -> str:
             cwd=str(cwd),
             timeout=10,
         )
-        return result.stdout.strip() if result.returncode == 0 else ""
+        # rstrip only: the first column of `git status --porcelain` can be a space
+        return result.stdout.rstrip() if result.returncode == 0 else ""
     except Exception:
         return ""
 
@@ -88,6 +90,13 @@ def git_context(root: Path) -> str:
     return "\n\n".join(parts)
 
 
+def _project_root(data: dict) -> Path:
+    """Claude Code's project folder. The payload's `cwd` follows every `cd` the agent
+    makes, so it is only the fallback."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    return Path(project) if project and os.path.isdir(project) else Path(data.get("cwd") or ".")
+
+
 def file_context(root: Path) -> str:
     blocks = []
     for relative in CONTEXT_FILES:
@@ -105,7 +114,7 @@ def file_context(root: Path) -> str:
 def main() -> None:
     try:
         data = json.load(sys.stdin)
-        root = Path(data.get("cwd") or ".")
+        root = _project_root(data)
 
         sections = []
         if INCLUDE_GIT:

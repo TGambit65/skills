@@ -25,11 +25,13 @@ The universal parts, kept in one place because getting them wrong is subtle:
 """
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -48,6 +50,19 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def split_command(cmd: str) -> list[str]:
+    """Split a configured command the way the platform's shell would.
+
+    POSIX rules everywhere but Windows, where a backslash is part of a path and must
+    survive. The non-POSIX mode also leaves the QUOTES on each token, so they come off
+    here: otherwise `add "foo bar"` hands the app the quote marks as part of its argument.
+    """
+    if os.name != "nt":
+        return shlex.split(cmd)
+    return [p[1:-1] if len(p) > 1 and p[0] == p[-1] and p[0] in "\"'" else p
+            for p in shlex.split(cmd, posix=False)]
+
+
 def _argv(cmd: str) -> list[str]:
     """Split, then resolve argv[0] through PATHEXT.
 
@@ -55,7 +70,7 @@ def _argv(cmd: str) -> list[str]:
     "the system cannot find the file specified" - which reads as "not installed"
     for a tool that is on PATH and works in any terminal.
     """
-    parts = shlex.split(cmd, posix=False)
+    parts = split_command(cmd)
     if parts:
         found = shutil.which(parts[0])
         if found:
@@ -72,25 +87,63 @@ class HttpApp:
         self.port = _free_port()
         self.base = f"http://127.0.0.1:{self.port}"
         self.proc: subprocess.Popen | None = None
+        self.log = None
 
     def __enter__(self) -> "HttpApp":
         cmd = self.cfg.get("start", "").replace("{port}", str(self.port))
         if not cmd:
             raise AppDidNotStart("driver=http but http.start is empty in harness.config.json")
-        self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True,
-                                     encoding="utf-8", errors="replace")
-        self._await_health()
+        # A FILE, not a pipe. Nothing reads the pipe while the journey runs, and a pipe holds
+        # about 64 KB: an app that logs a line or two per request filled it, blocked on its
+        # next write, and a healthy app was reported as hung.
+        # Windows has no os.pread, so there log_tail opens the file a second time, by name.
+        self.log = tempfile.TemporaryFile() if hasattr(os, "pread") else tempfile.NamedTemporaryFile(delete=False)
+        try:
+            self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=self.log,
+                                         stderr=subprocess.STDOUT)
+            self._await_health()
+        except BaseException:
+            # `with` does not call __exit__ when __enter__ raises, so a server that came up
+            # but never became healthy was left running, holding its port.
+            self.__exit__(None, None, None)
+            raise
         print(f"APP_STARTED port={self.port}", flush=True)
         return self
 
     def __exit__(self, *exc) -> None:
+        if exc and exc[0] is not None:
+            print(self.log_tail(), flush=True)
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
+        if self.log:
+            self.log.close()
+            if not hasattr(os, "pread"):
+                try:
+                    os.unlink(self.log.name)
+                except OSError:
+                    pass                         # something the app started still holds it
+            self.log = None
+
+    def log_tail(self, size: int = 1500) -> str:
+        """The end of what the app printed, for a failure message."""
+        if not self.log:
+            return ""
+        # Never by moving our own handle's position: the app writes through the same one, and
+        # would carry on from wherever this left it.
+        end = os.fstat(self.log.fileno()).st_size
+        start = max(0, end - size)
+        if hasattr(os, "pread"):
+            data = os.pread(self.log.fileno(), size, start)
+        else:
+            with open(self.log.name, "rb") as again:
+                again.seek(start)
+                data = again.read(size)
+        return "--- last output of the app ---\n" + data.decode("utf-8", "replace")
 
     def _await_health(self) -> None:
         path = self.cfg.get("health_path", "/health")
@@ -99,10 +152,9 @@ class HttpApp:
         last = "never answered"
         while time.time() < deadline:
             if self.proc and self.proc.poll() is not None:
-                out = (self.proc.stdout.read() if self.proc.stdout else "") or ""
                 raise AppDidNotStart(
                     f"the app exited with {self.proc.returncode} before answering:\n"
-                    f"{out[-1500:]}")
+                    f"{self.log_tail()}")
             try:
                 status, body, _ = self.get(path)
                 if status == 200 and (not want or want in body):
@@ -113,7 +165,7 @@ class HttpApp:
             time.sleep(0.2)
         raise AppDidNotStart(
             f"never became healthy in time. Last: {last}. This is a FAILURE, not "
-            f"'not testable'.")
+            f"'not testable'.\n{self.log_tail()}")
 
     def get(self, path: str, follow: bool = False, headers: dict | None = None):
         """(status, body, headers). `follow=False` so a redirect stays VISIBLE -

@@ -20,8 +20,8 @@ and checks the first for hidden text.
 
 ## What it checks
 
-- **Config that runs code at startup**: hooks, status lines, MCP servers, plugins, skills
-  with inline shell, VS Code folder-open tasks. North Korean attackers hid a backdoor
+- **Config that runs code at startup**: hooks, status lines, MCP servers, plugins (their monitors and language servers too), skills
+  with inline shell or hooks, dev container commands, VS Code folder-open tasks. North Korean attackers hid a backdoor
   download in `.claude/settings.json` hooks; an npm worm planted `SessionStart` hooks.
 - **Poisoned dependencies**: manifests with no lockfile, and known-bad releases pinned or
   installed, like agent-framework 1.26.1 and 1.26.2 on PyPI, which stole keys through a
@@ -60,7 +60,7 @@ and checks the first for hidden text.
 
 Use the path the user gave. With none, ask, and offer the current directory. A single
 repo is the usual case; a folder of repos works too (the scanner walks it, skipping
-`node_modules`, `.git`, virtualenvs and build output). When the user means "my agent
+`node_modules`, `.git`, virtualenvs and caches, and its summary names what it skipped). When the user means "my agent
 config" in general, add `--user` to include `~/.claude`, `~/.claude.json`, `~/.codex`,
 `~/.cursor`, `~/.gemini` and installed editor extensions.
 
@@ -106,6 +106,7 @@ leads, then read the entry itself.
 | `secret-in-config` | A literal key, password or token in env, headers, args or an allow rule. If the file was ever committed, rotating is required, not optional: it is still in git history. |
 | `runs-on-open` | A VS Code or Cursor task with `runOn: folderOpen`: runs the moment the folder opens, before any agent starts. |
 | `hidden-characters` | Zero-width or tag characters in an instruction file: instructions the agent reads and a reviewer cannot see. |
+| `config-symlink` | An agent config folder is a link that leaves the scanned folder, or a broken one. Nothing behind it was checked. Scan the target too. |
 | `plugin-source` | Adds a plugin marketplace. Plugins ship their own hooks and MCP servers. |
 | `hooks-reenabled` | A project file sets `disableAllHooks: false`, overriding a user who turned hooks off. |
 | `no-lockfile` | A manifest with dependencies and no lockfile (in its folder or above it), so every install takes the newest release. That is how a poisoned release reaches a machine. |
@@ -140,13 +141,30 @@ to an already-trusted repo ran on the next launch with no new prompt. Show what 
 in the agent config and who changed it:
 
 ```bash
-git log -p -- .claude .mcp.json .codex .cursor .vscode .gemini AGENTS.md CLAUDE.md
-git diff HEAD@{1} -- .claude .mcp.json .codex .cursor .vscode AGENTS.md CLAUDE.md   # since the last pull
+git log --stat --format='%h %an %ad' -- .claude .mcp.json .codex .cursor .vscode .gemini AGENTS.md CLAUDE.md
+git diff --stat HEAD@{1} -- .claude .mcp.json .codex .cursor .vscode AGENTS.md CLAUDE.md   # since the last pull
 git ls-files | grep settings.local.json   # should print nothing
 ```
 
-The classic sign is a config change inside a commit whose message is about something
-else, or from an author who does not normally touch tooling.
+These show who changed which file and when, and print neither file contents nor commit
+messages, since either can hold a pasted secret. Never add `-p` or `%s`, and never run a
+plain `git diff` or `git show` on these paths: a patch prints every value ever committed
+there, including secrets that were removed since, into this conversation, and
+conversations are stored. To see what a change did, scan that commit, so the values stay
+redacted:
+
+```bash
+python <skill>/scripts/scan_commit.py <repo> <commit>
+```
+
+It copies the commit's files into a temporary folder, scans them and deletes the folder.
+Use it instead of `git worktree add` or `git checkout`: those run the repo's own checkout
+hooks and filters, which breaks the rule above about never running anything found. If it
+says `commit not scanned`, report that; do not fall back to a checkout.
+
+The classic sign is a config change from an author who does not normally touch tooling, or
+inside a commit whose message is about something else. For the second, give the user the
+commit ids and let them read the messages in their own terminal.
 
 ## Step 5: report
 
@@ -182,10 +200,11 @@ settings and the cleanup steps after a real compromise are in
   do not read it into context.
 - `scripts/_test_agent_config_audit.py`: builds a booby-trapped repo and a clean one in
   a temp dir, plus fake transcripts, virtualenvs and extensions, and checks every flag,
-redaction, and that the scan changes no file. Run
+  redaction, and that the scan changes no file. Run
   it after editing the scanner.
 - `references/remediation.md`: concrete fixes for individuals and teams, and what to
   do when a hook already ran.
 - `references/secrets-guard-hook.py`: a PreToolUse hook that blocks the agent from
-  reading secrets (env files, keys, environment dumps). Recommend it whenever the scan
-  finds secrets in config or the user has no secret guard; setup is in remediation.md.
+  reading secrets (env files, keys, environment dumps, credential CLIs) and from
+  irreversible mass deletes, and fails closed. Recommend it whenever the scan finds
+  secrets in config or the user has no secret guard; setup is in remediation.md.

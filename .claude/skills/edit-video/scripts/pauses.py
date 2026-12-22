@@ -11,10 +11,10 @@ Read the list before applying. A pause on purpose (a beat before a punchline, a 
 delete its entry from overrides.json. Repeats are only REPORTED: confirm each on the raw clip (references/cutting.md, Slips)
 and splice it by hand; Whisper invents doubles.
 """
-import json, os, re, sys
+import json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import envelope, HOP, load, p, read_wav, save, ws
+from common import envelope, HOP, load, p, plain, read_wav, save, ws
 
 def main():
     d, cfg = ws()
@@ -22,7 +22,7 @@ def main():
     MIN, KEEP = arg("--min", 0.60), arg("--keep", 0.25)
     cuts = load(d, "cuts.json")["segments"]; W = load(d, "words.json")
     ov = load(d, "overrides.json") or {}; spl = ov.setdefault("splice", {})
-    norm = lambda s: re.sub(r"[^a-z0-9']", "", s.lower())
+    norm = plain
     found = 0
     for s in cuts:
         k, clip = s["key"], s["clip"]

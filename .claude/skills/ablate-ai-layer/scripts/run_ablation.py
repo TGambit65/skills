@@ -23,9 +23,9 @@ What this script writes, and where:
     the user's repo is edited and `git status` stays clean.
   * Temporary worktrees under the system temp dir, removed in a `finally` block
     whether the run succeeded, failed, or timed out (unless --keep-worktrees).
-  * In the stripped arm the removed layer files are restored from HEAD *before*
-    the diff is taken, so a stripped diff never contains "deleted CLAUDE.md":
-    that line would identify the arm and defeat blind grading.
+  * Diffs are taken against the commit the worktree started from, so work the agent
+    committed is still in them. Layer files are left out of the diff in BOTH arms:
+    "deleted CLAUDE.md" would identify the arm and defeat blind grading.
 
 The default agent command is
     claude -p --output-format json --permission-mode acceptEdits [--model M]
@@ -93,9 +93,15 @@ def is_dirty(root: Path) -> bool:
 def layer_targets(root: Path, scope: str) -> list[dict]:
     """The artifacts the stripped arm removes. Enforcement is never touched:
     hooks and permissions run as code and spend no attention budget, so removing
-    them would change mechanics rather than the variable under test."""
+    them would change mechanics rather than the variable under test.
+
+    Instruction files in subfolders go in both scopes: they load as soon as the agent
+    works in that folder. A file that is only there because a rules file imports it
+    stays. Nothing pulls it in once the rules file is gone, and it is often a README or
+    a config the task needs."""
     kinds = {ALWAYS} if scope == "always" else {ALWAYS, ONDEMAND}
-    return [i for i in iter_matches(root) if i["kind"] in kinds]
+    return [i for i in iter_matches(root)
+            if (i["kind"] in kinds or i.get("nested")) and not i.get("imported")]
 
 
 SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs", ".rb",
@@ -204,28 +210,26 @@ def run_one(root: Path, sha: str, arm: str, index: int, prompt: str,
             rec["result_text"] = (proc.stdout or "")[:4000]
             rec["agent_error"] = proc.returncode != 0
 
-        # Put the stripped files back before diffing. Otherwise every stripped
-        # diff opens with "deleted file CLAUDE.md", which names the arm to the
-        # grader and inflates files_changed. The agent has already run; this
-        # changes nothing about what it saw.
-        #
-        # But an agent that RECREATED a stripped file (writing its own CLAUDE.md is
-        # a plausible move with none present) did real work there, and restoring the
-        # base version would erase it from the diff while the run still looked usable.
-        # Keep its content as a separate result and mark the run unusable for grading.
+        # Layer files are left out of the diff below. An agent that RECREATED a
+        # stripped one (writing its own CLAUDE.md is a plausible move with none
+        # present) also spent part of its run on it, so the run is no longer a clean
+        # measurement. Keep that content as a separate result and don't grade the run.
         recreated = [r for r in rec["removed"] if (wt / r).exists()]
         if recreated:
             rec["recreated"] = {r: (wt / r).read_text(encoding="utf-8", errors="replace")[:20000]
                                 for r in recreated}
             rec["note"] = ("agent recreated stripped instruction file(s): "
                            f"{', '.join(recreated)}; run kept out of grading (content in 'recreated')")
-        if rec["removed"]:
-            git(["checkout", "--quiet", sha, "--", *rec["removed"]], wt, check=False)
 
-        git(["add", "-A"], wt, check=False)
-        rec["diff"] = git(["diff", "--cached"], wt, check=False)
+        # Against the base COMMIT, not HEAD: an agent that commits its own work moves
+        # HEAD, and a diff against it is empty. The same files are left out in both arms.
+        # A git error here raises: an empty diff must mean that nothing changed.
+        git(["add", "-A"], wt)
+        against = ["--cached", "--no-ext-diff", sha, "--", ".",
+                   *(f":(top,exclude,literal){t['path']}" for t in targets)]
+        rec["diff"] = git(["diff", *against], wt)
         rec["files_changed"] = [
-            l for l in git(["diff", "--cached", "--name-only"], wt, check=False).splitlines() if l]
+            l for l in git(["diff", "--name-only", *against], wt).splitlines() if l]
         rec["ok"] = not rec.get("agent_error") and bool(rec["diff"].strip()) and not recreated
         if not rec["diff"].strip() and not recreated:
             rec["note"] = "agent produced no file changes"

@@ -9,7 +9,7 @@ holding the last good frame under the fade ends the video without dead space and
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import finalize
-from common import load, run
+from common import load, run, srt
 
 if len(sys.argv) < 5: sys.exit(print(__doc__.strip()))
 ws, tag, dest, name = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -21,7 +21,7 @@ os.makedirs(dest, exist_ok=True)
 out = os.path.join(dest, f"{name}_{tag}.mp4")
 if os.path.exists(out): sys.exit(f"{out} exists; never overwrite an export, use a new --tag")
 tmp = os.path.join(ws, "cut", f"_held_{tag}.mkv")
-dur = float(os.popen(f'ffprobe -v error -show_entries format=duration -of csv=p=0 "{src}"').read()); T = dur + HOLD
+dur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src]).stdout); T = dur + HOLD
 run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", f"tpad=stop_mode=clone:stop_duration={HOLD},fade=t=out:st={T - FADE:.3f}:d={FADE}",
      "-af", f"apad=pad_dur={HOLD},afade=t=out:st={T - FADE:.3f}:d={FADE}", "-t", f"{T:.3f}",
      "-c:v", "libx264", "-crf", "16", "-preset", "slow", "-pix_fmt", "yuv420p", "-r", str(FPS), "-c:a", "pcm_s16le", tmp])
@@ -40,7 +40,6 @@ for lim in (0.70, 0.63, 0.56, 0.50):
 os.replace(part, out)
 lags, da, db_ = finalize.lag_ms(out, clean, ws)
 cap = load(ws, "cut", f"captions_{tag}.json")
-ts = lambda t: "%02d:%02d:%02d,%03d" % (int(t // 3600), int(t % 3600 // 60), int(t % 60), int(round((t % 1) * 1000)) % 1000)
-if cap: open(out[:-4] + ".srt", "w", encoding="utf-8").write("\n".join(f"{i + 1}\n{ts(g['s'])} --> {ts(g['e'])}\n{g['text']}\n" for i, g in enumerate(cap["groups"])))
+if cap: open(out[:-4] + ".srt", "w", encoding="utf-8").write(srt(cap["groups"]))
 print(f"{out}\n  loudness {j2['input_i']} LUFS, true peak {j2['input_tp']} dBTP, LRA {j2['input_lra']}\n  sync {lags} ms\n"
       f"  duration {da:.3f}s = clean {db_:.3f}s + hold {HOLD}s -> diff {da - db_ - HOLD:+.3f}s")

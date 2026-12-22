@@ -18,7 +18,7 @@ def beat_times(d, name):
     html = open(os.path.join(d, "hf", name, "index.html"), encoding="utf-8").read()
     ts = [float(t) for sid, t in re.findall(r"tl\.set\('#(\w+)',\{opacity:1\},([\d.]+)\)", html) if sid != "edge"]  # scene shown
     ts += [float(t) for t in re.findall(r"tl\.fromTo\('#(?:facewrap|full)',[^;]*?,([\d.]+)\);", html)]  # layout moves
-    tl = json.load(open(os.path.join(d, "cut", sorted(f for f in os.listdir(os.path.join(d, "cut")) if f.startswith("timeline_"))[-1])))
+    tl = json.load(open(os.path.join(d, "cut", sorted(f for f in os.listdir(os.path.join(d, "cut")) if f.startswith("timeline_"))[-1]), encoding="utf-8"))
     out = []
     for t in sorted(set(ts)): out += [t + 0.15, t + 1.2]
     for s in tl[1:]: out += [s["v_out_start"] - 0.035, s["v_out_start"] + 0.035]

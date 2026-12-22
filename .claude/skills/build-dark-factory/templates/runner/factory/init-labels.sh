@@ -34,6 +34,7 @@ factory:in-progress|fbca04|A workflow is on it now. Not a queue state.
 factory:needs-review|1d76db|A PR is waiting for the independent validator.
 factory:needs-fix|d93f0b|The validator asked for changes. Under the attempt cap.
 factory:approved|0e8a16|Passed every structural gate. Also marks merged PRs and done issues.
+factory:held|5319e7|Passed every gate, but a person has to decide the merge.
 factory:needs-human|b60205|Stopped. The only state that should reach a person.
 factory:rejected|e4e669|Out of scope. Closed not-planned, with the rule cited.
 factory:deferred|c5def5|In scope, not now. NOT the same as rejected.

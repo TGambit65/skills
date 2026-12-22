@@ -34,7 +34,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -43,6 +42,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+
+from appproc import split_command                                # noqa: E402
 QUICK = "--quick" in sys.argv
 
 CONFIG = json.loads((HERE / "harness.config.json").read_text(encoding="utf-8"))
@@ -60,10 +62,10 @@ def resolve(argv: list[str]) -> list[str]:
     Found the first time this scaffold was pointed at a Node project. `shutil.which` does
     the PATHEXT lookup, so the config stays the command you would type.
 
-    THE QUOTES COME OFF FIRST, and that is not cosmetic. Commands are split with
-    `shlex.split(posix=False)`, which is right on Windows because it leaves backslashes in
-    paths alone -- but it also leaves the QUOTES attached to the token. So a perfectly
-    reasonable config whose interpreter path contains a space:
+    THE QUOTES MUST BE OFF BY NOW, and that is not cosmetic. `split_command` in appproc.py
+    takes them off every token. `shlex.split(posix=False)`, which is right on Windows
+    because it leaves backslashes in paths alone, leaves them on. So a perfectly reasonable
+    config whose interpreter path contains a space:
 
         "unit": "\\"C:\\\\Program Files\\\\Python312\\\\python.exe\\" -m pytest"
 
@@ -77,17 +79,14 @@ def resolve(argv: list[str]) -> list[str]:
     if not argv:
         return argv
     head = argv[0]
-    if len(head) > 1 and head[0] == head[-1] and head[0] in "\"'":
-        head = head[1:-1]
     found = shutil.which(head)
-    # `head` even when unresolved: subprocess handles a space inside a single argv entry,
-    # so the de-quoted form is strictly more runnable than the quoted one.
+    # `head` even when unresolved: subprocess handles a space inside a single argv entry.
     return [found or head, *argv[1:]]
 
 
 def run(step: str, cmd: str | list[str], timeout: int = 300) -> tuple[int, str]:
     """One rung. A timeout is a FAILURE, not a skip - a hung check reports nothing."""
-    argv = resolve(shlex.split(cmd, posix=False) if isinstance(cmd, str) else list(cmd))
+    argv = resolve(split_command(cmd) if isinstance(cmd, str) else list(cmd))
     try:
         p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=timeout)
@@ -212,7 +211,6 @@ def main() -> int:
     # ONE OF THE TWO GATES THAT MUST BE CODE. Without a positive assertion here, a
     # crashed app produces a validator that reports "not testable" and something
     # downstream counts that as fine.
-    sys.path.insert(0, str(HERE))
     from appproc import make_driver                              # noqa: E402
     from e2e import run_e2e                                      # noqa: E402
 
@@ -223,7 +221,7 @@ def main() -> int:
         finally:
             wd.cancel()
         if steps is None:
-            return fail("e2e")
+            return fail("e2e", app.log_tail() if hasattr(app, "log_tail") else "")
         print(f"E2E_PASSED steps={steps}", flush=True)
 
         # --- 4. holdout ------------------------------------------------------

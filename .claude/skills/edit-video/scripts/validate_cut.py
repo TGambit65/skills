@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import asr_model, envelope, load, p, read_wav, save, ws, HOP
+from common import asr_model, envelope, load, p, plain, read_wav, save, ws, HOP
 from eye_strip import font
 
 def main():
@@ -32,7 +32,7 @@ def main():
     a16 = np.concatenate([np.zeros(16000, np.float32), resample_poly(x, 1, sr // 16000).astype(np.float32)])
     segs, _ = m.transcribe(a16, language=cfg.get("language", "en"), word_timestamps=True, beam_size=5, condition_on_previous_text=False)
     got_w = [w for s in segs for w in s.words]
-    norm = lambda s: re.sub(r"[^a-z0-9']", "", s.lower())
+    norm = plain
     inseg = lambda w, s: w["e"] > s["a_in"] + 0.03 and w["s"] < s["a_out"] - 0.03   # overlap, not start: Whisper stamps first words at 0.0
     src = [norm(w["w"]) for s in tl for w in W[s["clip"]] if inseg(w, s)]
     got = [norm(w.word) for w in got_w]

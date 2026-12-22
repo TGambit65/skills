@@ -3,7 +3,7 @@
 Every script takes the workspace dir (the `_edit/` folder init_workspace.py created) as its first argument.
 config.json in the workspace is the single source of truth for format (W, H, fps) and the source clips.
 """
-import json, os, site, subprocess, sys
+import json, os, site, subprocess, sys, unicodedata
 
 import numpy as np
 
@@ -161,11 +161,31 @@ def run(cmd, **kw):
     if r.returncode != 0: raise RuntimeError(f"{cmd[0]} failed: {r.stderr[-1500:]}")
     return r
 
+def plain(text, keep="'"):
+    """A word reduced to what is compared: lower case, letters and digits of any script, plus `keep`."""
+    return "".join(c for c in text.lower() if c in keep or unicodedata.category(c)[0] in "LNM")
+
+def srt(groups):
+    """Caption groups [{s, e, text}] as an .srt file's text. Milliseconds are rounded once, over the whole time:
+    rounding them apart from the seconds put 1.9996 s at 00:00:01,000."""
+    def ts(t):
+        ms = round(t * 1000)
+        return "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+    return "\n".join(f"{i + 1}\n{ts(g['s'])} --> {ts(g['e'])}\n{g['text']}\n" for i, g in enumerate(groups))
+
+def rotation(stream):
+    """Degrees a player turns the picture by: phones record sideways and say so in metadata. ffmpeg turns it too."""
+    side = [s["rotation"] for s in stream.get("side_data_list", []) if "rotation" in s]
+    return round(float(side[0] if side else (stream.get("tags") or {}).get("rotate", 0))) % 360
+
 def probe(path):
-    r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,r_frame_rate:format=duration", "-of", "json", path])
+    """Size as SEEN (after the rotation in the metadata), fps, duration, and whether there is sound."""
+    r = run(["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,width,height,r_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", path])
     j = json.loads(r.stdout); v = next(s for s in j["streams"] if s["codec_type"] == "video")
-    num, den = v["r_frame_rate"].split("/")
-    return {"w": int(v["width"]), "h": int(v["height"]), "fps": round(int(num) / int(den)), "dur": float(j["format"]["duration"]),
+    num, den = v["r_frame_rate"].split("/"); w, h = int(v["width"]), int(v["height"])
+    if rotation(v) in (90, 270): w, h = h, w
+    return {"w": w, "h": h, "fps": round(int(num) / int(den)), "dur": float(j["format"]["duration"]),
             "audio": any(s["codec_type"] == "audio" for s in j["streams"])}
 
 def wav(src, out, sr=48000):
@@ -179,17 +199,23 @@ def envelope(x, sr):
     """RMS level in dB, 20 ms window, 5 ms hop."""
     n = int(HOP * sr); win = int(0.02 * sr)
     fr = np.lib.stride_tricks.sliding_window_view(np.pad(x, (win // 2, win // 2)), win)[::n]
-    return 20 * np.log10(np.sqrt((fr.astype(np.float64) ** 2).mean(axis=1) + 1e-12) + 1e-9)
+    # in blocks of rows: squaring every window at once needed ~107 MB per minute of audio
+    ms = np.concatenate([(fr[i:i + 4096].astype(np.float64) ** 2).mean(axis=1) for i in range(0, len(fr), 4096)])
+    return 20 * np.log10(np.sqrt(ms + 1e-12) + 1e-9)
 
 def bands(x, sr):
     """Low band (100-900 Hz, voicing) and high band (2.5-8 kHz, fricatives) levels in dB on the 5 ms grid."""
-    from scipy.signal import stft
-    nper = int(0.03 * sr); hop = int(HOP * sr)
-    f, t, Z = stft(x, fs=sr, nperseg=nper, noverlap=nper - hop)
-    P = np.abs(Z) ** 2
-    lo = 10 * np.log10(P[(f >= 100) & (f <= 900)].sum(axis=0) + 1e-12)
-    hi = 10 * np.log10(P[(f >= 2500) & (f <= 8000)].sum(axis=0) + 1e-12)
-    return t, lo, hi
+    from scipy.signal import get_window
+    nper = int(0.03 * sr); hop = int(HOP * sr); win = get_window("hann", nper); f = np.fft.rfftfreq(nper, 1 / sr)
+    # the same numbers as scipy.signal.stft(x, sr, nperseg=nper, noverlap=nper - hop), a block of frames at a time and
+    # keeping only the two sums: the full spectrogram of a long recording does not fit in memory
+    y = np.pad(x, (nper // 2, nper // 2)); y = np.pad(y, (0, -(len(y) - nper) % hop))
+    fr = np.lib.stride_tricks.sliding_window_view(y, nper)[::hop]; lows, highs = [], []
+    for i in range(0, len(fr), 4096):
+        P = np.abs(np.fft.rfft(fr[i:i + 4096] * win, axis=1) / win.sum()) ** 2
+        lows.append(P[:, (f >= 100) & (f <= 900)].sum(axis=1)); highs.append(P[:, (f >= 2500) & (f <= 8000)].sum(axis=1))
+    t = np.arange(len(fr)) * hop / sr
+    return t, 10 * np.log10(np.concatenate(lows) + 1e-12), 10 * np.log10(np.concatenate(highs) + 1e-12)
 
 def read_wav(path):
     import soundfile as sf

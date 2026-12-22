@@ -14,7 +14,9 @@ below is one of those two moves.
 ## This skill writes in bulk. Settle backups before it does.
 
 Nothing is written until this is settled. Resolve the findings path (next section) to learn
-where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
+where the notes live. List the files there that a tool manages ("Skip memory that a tool manages"
+below): they stay out of every `git add` and commit here. Then, in that folder, run
+`git rev-parse --show-toplevel`.
 
 - **Already in git**, either its own repo or tracked by a parent one. A repo that merely
   *contains* the folder is not a backup: check that the notes themselves are tracked
@@ -23,8 +25,9 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   `git ls-files --others --ignored --exclude-standard -- <notes-folder>` (ignored, which the
   first command hides, even inside a tracked folder) list no file a batch could edit; an
   ignored app cache such as `.obsidian/` is fine, an ignored note is not). If they are tracked,
-  commit or stash anything outstanding so the baseline is committed, then
-  `git checkout -b second-brain-fix`, and commit after every batch. Say which repo you are in
+  commit what is outstanding in the notes folder so the baseline holds it
+  (`git commit -- <notes-folder>`, with `':(exclude)<path>'` for each file a tool manages; leave the rest of the
+  repo's changes alone, and never stash: that hides the newest facts from the batches), then `git checkout -b second-brain-fix`, and commit after every batch. Say which repo you are in
   and what the branch covers. If some or all of the notes are untracked or ignored, the
   branch gives no rollback for them: offer to add and commit them as the baseline
   (`git add -- <untracked notes>`, and `git add -f -- <ignored notes>`, because a plain
@@ -38,7 +41,7 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   > here first? It stays on your machine, nothing gets pushed anywhere, and every batch becomes
   > a checkpoint you can roll back to.
 
-  If they agree: `git init`, `git add -A`, one baseline commit, then the branch. Never add a
+  If they agree: `git init`, `git add -A` (with `-- . ':(exclude)<path>'` for each file a tool manages), one baseline commit, then the branch. Never add a
   remote and never push.
 
   If they decline, ask once more and take the answer:
@@ -49,11 +52,21 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   On a clear yes, proceed and do not raise it again. On silence or anything ambiguous, stop.
   An unanswered question is not permission.
 
-Never resolve this by copying the notes folder somewhere else (rule 6).
+Never resolve this by copying the notes folder somewhere else (rule 7).
 
 **Then check the write path.** If `CLAUDE.md` (or `AGENTS.md`, or the system prompt) does not
 yet carry the state/event rule from the audit's phase 7, add it before the first batch and say
 why: fixing four hundred lines under a write path that can only append buys about a month.
+
+## Skip memory that a tool manages
+
+Some memory tools verify their files, so an edit made by hand hides the record instead of correcting it. Before building
+the batch list, look for `.agent-memory/` in the notes folder, in every folder under it, and in the folders above it. The
+folder that contains it belongs to Agent Memory, together with the `MEMORY.md` and `memory/` beside it.
+
+Never edit, convert, annotate, move or commit those files, even when the findings list them. Leave them out of every batch,
+mark their line in the findings `SKIPPED: managed by Agent Memory`, and tell the user which corrections to make through
+that tool's own propose and approve steps. Treat any other tool that keeps hashes or an index of its notes the same way.
 
 ## The argument
 
@@ -233,6 +246,7 @@ stale claims verbatim. Keep that name, or keep the file outside the notes folder
    the owner carries its reason on the line itself.
 4. **Never edit or delete a `## Log` entry.**
 5. **A date is a claim that the value was checked.** A line you only moved keeps its own date.
-6. **Never copy the notes folder as a backup.** Git, or an informed no. Nothing else.
-7. **Stop when the always-loaded surface has nothing contradicted.** An archive full of old
+6. **Never edit files a memory tool manages** (see above). A correct line it refuses to load is a lost line.
+7. **Never copy the notes folder as a backup.** Git, or an informed no. Nothing else.
+8. **Stop when the always-loaded surface has nothing contradicted.** An archive full of old
    pages is history, not rot.

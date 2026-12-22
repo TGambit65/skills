@@ -16,7 +16,7 @@ Diffing one control run against one stripped run is the obvious move and a bad o
 Two independent implementations of the same task differ in a hundred irrelevant
 ways, and the differences that matter drown in the ones that do not.
 
-Instead, turn the always-loaded files into a numbered checklist of **testable
+Instead, turn the files that were stripped (`stripped_files` in `summary.json`) into a numbered checklist of **testable
 claims**, then judge every run against every claim.
 
 A testable rule names something you can see in a diff:

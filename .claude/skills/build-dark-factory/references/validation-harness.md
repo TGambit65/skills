@@ -71,10 +71,11 @@ run does not have. It is inside the agent's optimisation loop by definition, whi
 exactly why the full gate re-runs everything independently afterwards and why nothing
 downstream trusts what `--quick` said.
 
-**Do not let the builder edit the harness.** `factory/guard.py` seeds the mutation set on
-the protected list, but `ci.py` *is* the definition of "works" - a builder that can edit
-its own judge can make any claim true. Protect `harness/**`, and route legitimate coverage
-growth to your normal test directory instead.
+**Do not let the builder edit the harness.** `ci.py` *is* the definition of "works" - a
+builder that can edit its own judge can make any claim true. `factory/guard.py` protects
+`harness/**`; if yours lives elsewhere, change that line (`factory_doctor` checks the list
+the guard enforces). Route legitimate coverage growth to your normal test directory
+instead.
 
 ---
 

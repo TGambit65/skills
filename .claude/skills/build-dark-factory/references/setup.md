@@ -216,22 +216,31 @@ subject line. Every example below reads stdin; if you write your own and reach f
 `"$1"` by reflex - a one-line Slack curl is the obvious case - you get an alert whose
 whole body is `.factory/prs/0001.md`, which tells you something is wrong and not what.
 
+The command runs through `eval` with the target added at the end. The `#` that ends each
+example turns that addition into a comment, for tools that would take it as one more
+argument (a second URL for `curl`, a file name for `tee`). A script of your own can leave it
+off and read `$1`.
+
 ```bash
 # Slack incoming webhook
-FACTORY_NOTIFY_CMD='xargs -0 -I{} curl -s -X POST -H "Content-type: application/json" \
-  -d "{\"text\":\"{}\"}" "$SLACK_WEBHOOK_URL"'
+# jq builds the JSON, so a quote or a line break in the message cannot break it
+FACTORY_NOTIFY_CMD='jq -Rs "{text: .}" | curl -sf -X POST -H "Content-type: application/json" \
+  -d @- "$SLACK_WEBHOOK_URL" #'
 
 # ntfy.sh - a phone notification, no app to write
-FACTORY_NOTIFY_CMD='curl -s -d @- https://ntfy.sh/my-factory-topic'
+# Anyone who knows the topic name can read it and post to it: make it long and random
+FACTORY_NOTIFY_CMD='curl -sf -d @- https://ntfy.sh/my-factory-topic #'
 
 # macOS desktop
-FACTORY_NOTIFY_CMD='xargs -0 -I{} osascript -e "display notification \"{}\" with title \"factory\""'
+# the message is passed as an argument, never pasted into the script
+FACTORY_NOTIFY_CMD='osascript -e "on run argv" \
+  -e "display notification (item 1 of argv) with title \"factory\"" -e "end run" "$(cat)" #'
 
 # Linux desktop
-FACTORY_NOTIFY_CMD='xargs -0 -I{} notify-send "dark factory" "{}"'
+FACTORY_NOTIFY_CMD='notify-send -- "dark factory" "$(cat)" #'
 
 # a file you actually watch, if you would rather tail than be pinged
-FACTORY_NOTIFY_CMD='tee -a /var/log/factory-escalations.log'
+FACTORY_NOTIFY_CMD='tee -a /var/log/factory-escalations.log #'
 ```
 
 **Test it the same way you test the stop button: on purpose, once.** Point the runner at

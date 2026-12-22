@@ -113,6 +113,7 @@ deliberate. Drive a real issue all the way to a PR you merge yourself:
 python factory/state.py next                      # what the dispatcher WOULD run
 bash factory/run-workflow.sh implement-issue <target>
 bash factory/run-workflow.sh validate-pr <target>
+bash factory/merge.sh <target> --human            # YOU merge it (or use GitHub's button)
 bash factory/orchestrator.sh --dry-run            # says what it would do, does nothing
 ```
 
@@ -122,8 +123,21 @@ bash factory/orchestrator.sh --dry-run            # says what it would do, does 
 FACTORY_AUTONOMY=1 bash factory/orchestrator.sh
 ```
 
+On GitHub, check `FACTORY_ACCOUNT` and `FACTORY_ISSUE_AUTHORS` in `config.sh` first: they
+decide whose pull requests and issues the factory acts on.
+
 Watch one full cycle at each level before the next. **Level 3 is the real threshold** -
 the first level where code merges without a human reading it.
+
+**`passed` and `held`.** Below level 3 the gate stops at `passed` and a person merges. A PR is
+`held`, at every level, when the gate left you a decision: a recorded assumption, a threshold
+nobody has set, or a check from `FACTORY_AUTOMERGE_MARKERS` that did not run. The dispatcher
+never merges a held PR. Read the reason in the PR record, then merge it yourself or send it
+back with `python factory/state.py set <target> state=open`.
+
+**Updating a factory built from an earlier copy:** run `bash factory/init-labels.sh` again
+(there is a new `factory:held` label), and disarm and re-arm the trigger. A PR that was
+already `passed` has no recorded commit, so it is validated once more before it merges.
 
 ---
 
@@ -163,6 +177,9 @@ it is about to be judged against.
 
 **The guard runs from the root checkout, not from inside the worktree.** Run it in the
 worktree and a PR supplies the code that judges it.
+
+**The verdict belongs to a commit.** The gate records which commit it validated and `merge.sh`
+merges that one or nothing. If the branch moved, the PR goes back to be validated again.
 
 **Empty is not pass.** Every marker in `FACTORY_REQUIRED_MARKERS` must be present. Never
 test for the absence of the word "error".
