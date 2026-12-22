@@ -35,19 +35,13 @@ def load_labels(path: Path) -> dict[str, dict]:
 
 def mid_chat_searches(events: list[dict]) -> int:
     """Site searches the customer ran while the chat was still open."""
-    opened = closed = None
-    for e in events:
-        if e["type"] == "chat_opened" and opened is None:
-            opened = e["ts"]
-        if e["type"] == "chat_closed":
-            closed = e["ts"]
-    if opened is None:
-        return 0
-    return sum(
-        1
-        for e in events
-        if e["type"] == "site_search" and e["ts"] >= opened and (closed is None or e["ts"] <= closed)
-    )
+    chat_open, searches = False, 0
+    for e in events:   # in order of time; a chat can be closed and opened again
+        if e["type"] in ("chat_opened", "chat_closed"):
+            chat_open = e["type"] == "chat_opened"
+        elif chat_open and e["type"] == "site_search":
+            searches += 1
+    return searches
 
 
 def classify(session: dict, label: dict) -> tuple[str, dict]:

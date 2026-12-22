@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -72,7 +73,7 @@ class Reply:
         return self.body
 
 
-def exporter(rows, busy=0):
+def exporter(rows, busy=0, auth=True):
     """langfuse.py wired to `rows`. Returns the module and the list of requests it made."""
     calls = []
     left = [busy]
@@ -99,7 +100,8 @@ def exporter(rows, busy=0):
     spec = importlib.util.spec_from_file_location("ax_langfuse", HERE.parent / "exporters" / "langfuse.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod._auth = lambda: ("k", "s")
+    if auth:
+        mod._auth = lambda: ("k", "s")
     mod.slept = []
     mod.time = types.SimpleNamespace(sleep=mod.slept.append)
     return mod, calls
@@ -145,7 +147,58 @@ def test_exporter():
         check("and given up on in the end", e.args, (429,))
 
 
+def test_scores():
+    """Two scores of one trace on either side of a split, and a window too full to split further."""
+    mod, _ = exporter([])
+    start, end = NOW - timedelta(hours=8), NOW
+    rows = [(start + timedelta(hours=1), 0), (start + timedelta(hours=7), 1), (start + timedelta(hours=7), 1)]
+
+    def get(_, params, full=timedelta(hours=8)):
+        q = json.loads(params["query"])
+        a, b = (datetime.fromisoformat(q[k].replace(".000Z", "+00:00")) for k in ("fromTimestamp", "toTimestamp"))
+        if b - a >= full:
+            return {"data": [{}] * 1000}
+        values = [v for t, v in rows if a <= t < b]
+        return {"data": [{"traceId": "t", "name": "n", "avg_value": sum(values) / len(values), "count_count": str(len(values))}]
+                if values else []}
+    mod._get = get
+    check("a split window keeps every score", mod.fetch_scores(start, end), {"t": {"n": 0.667}})
+    mod._get = lambda _, params: get(_, params, timedelta(0))
+    try:
+        mod.fetch_scores(start, start + timedelta(seconds=9))
+        check("missing scores are not hidden", "no error", "error")
+    except SystemExit as e:
+        check("missing scores are not hidden", "Nothing was written" in str(e), True)
+
+
+def test_transport():
+    os.environ.update(LANGFUSE_PUBLIC_KEY="k", LANGFUSE_SECRET_KEY="s")
+    for host, allow, sent in (("https://x.example", "", True), ("http://localhost:3000", "", True),
+                              ("http://x.example", "", False), ("http://localhost.x.example", "", False),
+                              ("http://x.example", "1", True)):
+        os.environ.update(LANGFUSE_HOST=host, LANGFUSE_ALLOW_HTTP=allow)
+        try:
+            got = exporter([], auth=False)[0]._auth() == ("k", "s")
+        except SystemExit:
+            got = False
+        check(f"keys go to {host} {allow}", got, sent)
+    for name in ("LANGFUSE_HOST", "LANGFUSE_ALLOW_HTTP", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        os.environ.pop(name)
+
+
+def test_chat_reopened():
+    spec = importlib.util.spec_from_file_location("ax_report", HERE / "ax_report.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    kinds = ["site_search", "chat_opened", "site_search", "chat_closed", "site_search", "chat_opened", "site_search"]
+    events = [{"type": k, "ts": n} for n, k in enumerate(kinds)]
+    check("only searches while the chat is open count", mod.self_serve_mid_chat(events, {"site_search"}), 2)
+
+
 if __name__ == "__main__":
+    test_scores()
+    test_transport()
+    test_chat_reopened()
     test_report()
     test_exporter()
     if FAILS:

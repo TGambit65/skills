@@ -164,11 +164,13 @@ def nested_files(root: Path):
                 dirs[:] = []
                 continue
             for name in sorted(NESTED_FILES.keys() & set(files)):
-                yield d / name, NESTED_FILES[name]
+                if (d / name).is_file():            # not a dead link
+                    yield d / name, NESTED_FILES[name]
             for pattern, agent in NESTED_RULES:
                 if pattern.split("/", 1)[0] in dirs:
                     for p in sorted(d.glob(pattern)):
-                        yield p, agent
+                        if p.is_file():
+                            yield p, agent
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and x not in AGENT_DIRS)
 
 
@@ -180,11 +182,14 @@ def imports_of(path: Path, root: Path) -> list[Path]:
         here, hops = queue.pop(0)
         if hops >= MAX_HOPS:
             continue
-        text = CODE.sub("", here.read_text(encoding="utf-8", errors="replace"))
+        try:
+            text = CODE.sub("", here.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
         for ref in IMPORT.findall(text):
-            target = Path(ref).expanduser()
-            target = target if target.is_absolute() else here.parent / target
             try:
+                target = Path(ref).expanduser()     # raises for a `~name` nobody has
+                target = target if target.is_absolute() else here.parent / target
                 target = target.resolve()
                 target.relative_to(root)
                 usable = target.is_file()

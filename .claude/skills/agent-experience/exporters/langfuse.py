@@ -10,7 +10,8 @@ references/sessions-format.md. Also the model to copy when writing an exporter f
   uv run langfuse.py --since 2d --agent-version v2 --events data/events.jsonl --out .ax/sessions.json
 
 Needs LANGFUSE_HOST (or LANGFUSE_BASE_URL), LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY, from the
-environment or a .env file in the current directory.
+environment or a .env file in the current directory. The host has to be https, or on this machine; for a
+self-hosted Langfuse on a network you trust, LANGFUSE_ALLOW_HTTP=1 sends the keys over plain http.
 
 A turn is one trace in the session (its root observation's input and output). Tool calls are the trace's
 TOOL observations. --since picks conversations with a turn in that window and exports them whole, looking
@@ -27,6 +28,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from dotenv import load_dotenv
@@ -36,6 +38,11 @@ HOST = (os.environ.get("LANGFUSE_HOST") or os.environ.get("LANGFUSE_BASE_URL") o
 
 
 def _auth() -> tuple[str, str]:
+    url = urlsplit(HOST)
+    if url.scheme != "https" and url.hostname not in ("localhost", "127.0.0.1", "::1") \
+            and os.environ.get("LANGFUSE_ALLOW_HTTP") != "1":
+        raise SystemExit(f"{HOST} is not https, so the keys would cross the network readable. Use https, or set "
+                         "LANGFUSE_ALLOW_HTTP=1 if you trust that network.")
     try:
         return os.environ["LANGFUSE_PUBLIC_KEY"], os.environ["LANGFUSE_SECRET_KEY"]
     except KeyError as e:
@@ -95,25 +102,35 @@ def fetch_only(column: str, ids: list[str] | None, start: datetime, end: datetim
 
 
 def fetch_scores(start: datetime, end: datetime) -> dict[str, dict[str, float]]:
-    """{trace_id: {score_name: value}}. The metrics API returns at most 1000 rows, so busy windows are split."""
-    scores: dict[str, dict[str, float]] = defaultdict(dict)
+    """{trace_id: {score_name: mean}}. The metrics API returns at most 1000 rows, so busy windows are split."""
+    totals: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0])   # sum and count, over all windows
 
     def window(a: datetime, b: datetime) -> None:
         q = {"view": "scores-numeric", "dimensions": [{"field": "name"}, {"field": "traceId"}],
-             "metrics": [{"measure": "value", "aggregation": "avg"}], "filters": [],
+             "metrics": [{"measure": "value", "aggregation": "avg"}, {"measure": "count", "aggregation": "count"}], "filters": [],
              "fromTimestamp": iso(a), "toTimestamp": iso(b),
              "orderBy": [{"field": "avg_value", "direction": "desc"}], "config": {"row_limit": 1000}}
         rows = _get("/api/public/v2/metrics", {"query": json.dumps(q)}).get("data", [])
-        if len(rows) >= 1000 and (b - a) > timedelta(minutes=1):
+        if len(rows) >= 1000:
+            if (b - a) <= timedelta(seconds=2):   # the API's times are whole seconds
+                raise SystemExit(f"More than 1000 scores within {iso(a)} to {iso(b)}, which is more than Langfuse "
+                                 "returns, so some would be missing. Nothing was written.")
             mid = a + (b - a) / 2
             window(a, mid)
             window(mid, b)
             return
         for r in rows:
             if r.get("traceId"):
-                scores[r["traceId"]][r["name"]] = round(r["avg_value"], 3)
+                n = int(r["count_count"])   # the API may send it as a string
+                total = totals[r["traceId"], r["name"]]
+                total[0] += float(r["avg_value"]) * n
+                total[1] += n
 
     window(start, end)
+    scores: dict[str, dict[str, float]] = defaultdict(dict)
+    for (trace, name), (total, n) in totals.items():
+        if n:
+            scores[trace][name] = round(total / n, 3)
     return scores
 
 
@@ -154,7 +171,7 @@ def parse_since(s: str | None) -> datetime:
     if m:
         n = int(m.group(1))
         return now - (timedelta(days=n) if m.group(2) == "d" else timedelta(hours=n))
-    dt = datetime.fromisoformat(s)
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 

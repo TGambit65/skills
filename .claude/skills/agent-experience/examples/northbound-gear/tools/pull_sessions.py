@@ -29,6 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agent import settings  # noqa: E402  (loads the Langfuse env)
 
 HOST = os.environ["LANGFUSE_HOST"].rstrip("/")
+if not re.match(r"https://|http://(localhost|127\.0\.0\.1)(:\d+)?$", HOST):
+    raise SystemExit(f"{HOST} is not https, so the keys would cross the network readable.")
 AUTH = (os.environ["LANGFUSE_PUBLIC_KEY"], os.environ["LANGFUSE_SECRET_KEY"])
 SCORE_NAMES = ("accuracy", "tool_use", "helpfulness")
 
@@ -134,7 +136,7 @@ def parse_since(s: str | None) -> datetime:
     if m:
         n = int(m.group(1))
         return now - (timedelta(days=n) if m.group(2) == "d" else timedelta(hours=n))
-    dt = datetime.fromisoformat(s)
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 

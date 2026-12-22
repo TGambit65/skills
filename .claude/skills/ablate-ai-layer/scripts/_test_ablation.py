@@ -77,6 +77,15 @@ def main() -> int:
         tmp = Path(t).resolve()
         root = make_repo(tmp)
         found = {i["path"]: i for i in ml.iter_matches(root)}
+        odd = tmp / "odd"
+        (odd / "sub/.claude/rules/x.md").mkdir(parents=True)
+        (odd / "CLAUDE.md").write_text("ask @~nosuchuser/notes.md\n", encoding="utf-8")
+        try:
+            (odd / "sub/CLAUDE.md").symlink_to("gone.md")
+        except OSError:
+            pass                                    # no right to create links here
+        check("dead links, folders named like files and unknown users are skipped",
+              [i["path"] for i in ml.iter_matches(odd)], ["CLAUDE.md"])
         check("root files are always loaded",
               [found.get(p, {}).get("kind") for p in ("CLAUDE.md", "GEMINI.md")], [ml.ALWAYS] * 2)
         nested = {"sub/CLAUDE.md", "sub/AGENTS.md", "sub/.claude/rules/a.md"}
@@ -108,7 +117,10 @@ def main() -> int:
             check(f"{mode}: one diff per arm", sorted(diffs), ["control-1.diff", "stripped-1.diff"])
             check(f"{mode}: the work is in each", all("print(2)" in d for d in diffs.values()), True)
             check(f"{mode}: nothing tells the arms apart", len(set(diffs.values())), 1)
-        json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            removed = {r["arm"]: set(r["removed"]) for r in summary["runs"]}
+            check(f"{mode}: only the stripped arm loses the layer", removed, {"control": set(), "stripped": targets})
+            check(f"{mode}: and the summary lists it", set(summary["stripped_files"]), targets)
         check("the user's repo is untouched",
               (git(root, "status", "--porcelain"), git(root, "worktree", "list").count("\n")), ("", 1))
     for f in FAILURES:

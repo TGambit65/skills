@@ -38,11 +38,13 @@ def load_labels(path: Path) -> dict[str, dict]:
 
 def self_serve_mid_chat(events: list[dict], types: set[str]) -> int:
     """Times the customer went and did it themselves while the chat was still open."""
-    opened = next((e["ts"] for e in events if e["type"] == "chat_opened"), None)
-    closed = next((e["ts"] for e in reversed(events) if e["type"] == "chat_closed"), None)
-    if opened is None:
-        return 0
-    return sum(1 for e in events if e["type"] in types and e["ts"] >= opened and (closed is None or e["ts"] <= closed))
+    chat_open, times = False, 0
+    for e in events:   # in order of time; a chat can be closed and opened again
+        if e["type"] in ("chat_opened", "chat_closed"):
+            chat_open = e["type"] == "chat_opened"
+        elif chat_open and e["type"] in types:
+            times += 1
+    return times
 
 
 def classify(session: dict, label: dict, a: argparse.Namespace) -> tuple[str, dict]:
