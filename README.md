@@ -46,6 +46,16 @@ claude plugin marketplace update tgambit65
 claude plugin update skills@tgambit65
 ```
 
+If you added this fork before plugin 1.11.2, Claude Code has it registered under the old marketplace name, `cole-medin`,
+and the two commands above cannot find it. Replace that registration once, then restart Claude Code. Removing a
+marketplace also uninstalls the plugins that came from it, so the last command puts `skills` back:
+
+```
+claude plugin marketplace remove cole-medin
+claude plugin marketplace add TGambit65/skills
+claude plugin install skills@tgambit65
+```
+
 Plugin skills are namespaced, so you invoke them as `/skills:piv-implement`.
 
 Only the descriptions stay in context; the bodies load only when a skill fires. `claude plugin details skills`
