@@ -287,6 +287,10 @@ def main() -> None:
                 # blocked by a snapshot taken for an argument already settled.
                 _forget_tests(session_id)
             if tampered:
+                if blocks >= MAX_BLOCKS:
+                    # You are about to be told, and what happens to these edits is up to you. Keep the
+                    # snapshot and an edit you accept would be blocked again in every later turn.
+                    _forget_tests(session_id)
                 _block(
                     session_id, blocks,
                     "the suite is green, but it is green because the "
