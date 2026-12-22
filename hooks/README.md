@@ -47,7 +47,7 @@ Rules got ignored. Guards did not.
 | `session_start_context.py` | **SessionStart** | Injects what is true *today*: branch, uncommitted files, recent commits, plus any working-notes file. | No | Fails open |
 | `stop_tests_must_pass.py` | **Stop** | Runs your test command when the agent tries to finish. Red, and it blocks the stop and hands back the failures, up to five times in a row (`MAX_BLOCKS`). After that the agent may finish on red, and you see an error that says so. Green-because-the-tests-changed (or vanished) also blocks, with the same limit; then you get the list of changed tests, and it is yours to accept or undo. | **Yes** | Fails open, **loudly** (exit 1) |
 | `stop_notify.py` | **Stop** | Native desktop notification when the turn ends, so you can walk away. It runs beside the test gate, so it also fires when the gate sends the agent back to work. | No | Fails open |
-| `_test_hooks.py` | - | 535 payloads with the exit code each hook must produce. Run it after every edit. | - | - |
+| `_test_hooks.py` | - | Several hundred payloads with the exit code each hook must produce. Run it after every edit. | - | - |
 
 That split is the mental model: **pre = gate, post = log.** Pre-hooks fire before the action, so they can stop
 it. Post-hooks fire after, so all they can do is observe and react.
@@ -92,7 +92,7 @@ Never trust a hook you have only read. A hook that always blocks and a hook that
 until the moment one of them fires wrong. The corpus does this for you:
 
 ```bash
-python3 .claude/hooks/_test_hooks.py        # every hook, 535 payloads, expected exit code per payload
+python3 .claude/hooks/_test_hooks.py        # every hook, expected exit code per payload
 python3 .claude/hooks/_test_hooks.py -v     # show what each hook said on stderr
 ```
 

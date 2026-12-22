@@ -250,7 +250,7 @@ SHELLS = set("bash sh zsh dash ksh".split())
 INFO_FLAGS = {"--version", "--help"}
 # Patterns that need the whole command, not one stage.
 OPAQUE_ANYWHERE = (
-    (re.compile(r"(\$\(|`)[^)`]*(base64\s+(-d|-D|--decode)|xxd\s+-r)"), "base64/xxd decode captured into a variable"),
+    (re.compile(r"(\$\(|`)(?:(?!\$\()[^)`])*(base64\s+(-d|-D|--decode)|xxd\s+-r)"), "base64/xxd decode captured into a variable"),
 )
 # Code that builds a filename out of pieces AND opens or executes something.
 # Either order. (`open(chr(46)+'env')`, `readFileSync(Buffer.from(..,'base64'))`,
@@ -392,7 +392,7 @@ class Block(Exception):
         """A block reason, plus a short excerpt of the input that triggered it."""
         super().__init__(reason)
         self.reason = reason
-        self.evidence = evidence[:60]
+        self.evidence = evidence.translate(UNQUOTED).replace(EMPTY_WORD, "''")[:60]
 
 
 def _is_template(word):
@@ -501,6 +501,105 @@ def normalize(command):
     return shell_view, windows_view
 
 
+# Stand-ins for the characters that mean something to the shell, for where they are quoted and mean nothing.
+SHELL_CHARS = " \t\n;|&()<>'\"\\$`"
+QUOTED = {ord(c): chr(0xE000 + i) for i, c in enumerate(SHELL_CHARS)}
+UNQUOTED = {ord(v): chr(k) for k, v in QUOTED.items()}
+EMPTY_WORD = "\ue0ff"
+
+
+def _substitution_end(text, i, depth=0):
+    """Where the `$(` or backtick at `i` ends, or -1. Quotes inside are respected."""
+    if text[i] == "`":
+        end = i + 1
+        while end < len(text) and text[end] != "`":
+            end += 2 if text[end] == "\\" else 1
+        return end if end < len(text) else -1
+    parens, i = 0, i + 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif c == "'":
+            i = text.find("'", i + 1)
+            if i < 0:
+                return -1
+        elif c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text.startswith("$(", i):
+                    i = _substitution_end(text, i, depth + 1) if depth < 50 else -1
+                    if i < 0:
+                        return -1
+                i += 2 if text[i] == "\\" else 1
+        elif c in "()":
+            parens += 1 if c == "(" else -1
+            if not parens:
+                return i
+        i += 1
+    return -1
+
+
+def _whole_words(command):
+    """(the command with each quoted value kept as one word, the bodies of its substitutions).
+    `normalize` drops the quotes, which is right for a script in quotes but turns the second
+    word of any other quoted value into a word of the command. (None, []) if it does not parse."""
+    out, bodies, i, quoted, n = [], [], 0, False, len(command)
+    while i < n:
+        c = command[i]
+        if c == "$" and command[i + 1:i + 2] == "(" or c == "`":
+            end = _substitution_end(command, i)
+            if end < 0:
+                return None, []
+            body = command[i + (2 if c == "$" else 1):end]
+            bodies.append(body)
+            out.append("$(" + body.translate(QUOTED) + ")")
+            i = end + 1
+        elif quoted:
+            if c == '"':
+                quoted = False
+            else:
+                if out[-1] == EMPTY_WORD:
+                    out.pop()
+                if c == "\\" and command[i + 1:i + 2] in tuple('"\\$`\n'):
+                    i += 1
+                    c = command[i]
+                    out.append("" if c == "\n" else c.translate(QUOTED))
+                else:
+                    out.append(c if c == "$" else c.translate(QUOTED))
+            i += 1
+        elif c == '"' or command.startswith('$"', i):
+            quoted = True
+            i += 1 if c == '"' else 2
+            out.append(EMPTY_WORD)
+        elif c == "'" or command.startswith("$'", i):
+            ansi = c == "$"
+            i = end = i + (2 if ansi else 1)
+            while end < n and command[end] != "'":
+                end += 2 if ansi and command[end] == "\\" else 1
+            if end >= n:
+                return None, []
+            body = command[i:end]
+            if ansi:
+                body = re.sub(r"\\([nt'\"\\])", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), _decode_escapes(body))
+            out.append(body.translate(QUOTED) or EMPTY_WORD)
+            i = end + 1
+        elif c == "\\":
+            out.append(command[i + 1:i + 2].replace("\n", "").translate(QUOTED))
+            i += 2
+        elif c == "#" and (not i or command[i - 1] in " \t\n;|&("):
+            while i < n and command[i] != "\n":
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    if quoted:
+        return None, []
+    # An empty value is a word of its own only when nothing touches it.
+    text = re.sub(f"(?<=[^\\s;|&()<>]){EMPTY_WORD}|{EMPTY_WORD}(?=[^\\s;|&()<>])", "", "".join(out))
+    return normalize(text)[0], bodies
+
+
 def _brace_expand(word, depth=0):
     """Expand shell braces ({a,b}) in a word, a few levels deep, so .{env,x} is seen as .env."""
     m = re.search(r"\{([^{}]*)\}", word)
@@ -562,6 +661,20 @@ def _skip_options(words, takes_value):
     return words
 
 
+def _command_option(name, words):
+    """The string that `su -c`, `runuser -c`, `script -c` or `env -S` runs, and what follows it. [] without one."""
+    option = {"env": r"(?:-S|--split-string(?:=|$))(.*)"}.get(name, r"(?:-[a-zA-Z]*?c|--(?:session-)?command(?:=|$))(.*)")
+    if name != "env" and name not in COMMAND_OPTION:
+        return []
+    for i, w in enumerate(words):
+        given = re.match(option, w)
+        if given:
+            return ([given.group(1)] if given.group(1) else []) + words[i + 1:]
+        if w == "--" or name == "env" and not w.startswith("-") and "=" not in w:
+            break
+    return []
+
+
 def _launched(name, words):
     """The command that a launcher such as `sudo` or `env` runs, or [] if it runs none."""
     takes_value, plain = LAUNCHERS[name]
@@ -569,12 +682,9 @@ def _launched(name, words):
         words = [w[2:] if re.match(r"-S.", w) else w for w in words if w not in ("-S", "--split-string")]
         words = [re.sub(r"^--split-string=", "", w) for w in words]
     if name in COMMAND_OPTION:
-        for i, w in enumerate(words):
-            given = re.match(r"(?:-[a-zA-Z]*?c|--(?:session-)?command(?:=|$))(.*)", w)
-            if given:
-                return ([given.group(1)] if given.group(1) else []) + words[i + 1:]
-            if w == "--":
-                break
+        given = _command_option(name, words)
+        if given:
+            return given
         if name == "su":
             return []   # it opens a shell
     words = _skip_options(words, takes_value)
@@ -599,11 +709,12 @@ def _shell_script(args):
     return args if has_c else None
 
 
-def _verb(stage):
+def _verb(stage, scripts=None):
     """(verb, args) of a pipeline stage. Skips VAR=x assignments, launchers with
     their options (`sudo -u root`, `env A=1`, `timeout -k 5 10`), leading flags,
     `/usr/bin/` paths and `sh -c` when the script is a visible literal (if it is a
-    $VARIABLE the shell stays the verb so the opaque check sees it)."""
+    $VARIABLE the shell stays the verb so the opaque check sees it). A quoted string of
+    several words that is itself run as a command is added to `scripts`."""
     stage = re.sub(r"\s*\d*>{1,2}&?\s*\S*", " ", stage)  # drop `> file`, `2>&1`; keep `< file`
     words = stage.strip().lstrip("(").split()
     while words:
@@ -613,7 +724,12 @@ def _verb(stage):
         elif w == "command" and words[1:2] and re.match(r"-[pvV]*[vV]", words[1]):
             break   # `command -v node` only says where it is
         elif w in LAUNCHERS:
+            given = _command_option(w, words[1:])
+            if given and scripts is not None:
+                scripts.append(given[0].translate(UNQUOTED))
             command = _launched(w, words[1:])
+            if w in ("watch", "parallel") and command and scripts is not None:   # they hand the string to a shell
+                scripts.append(" ".join(command).translate(UNQUOTED))
             if w == "env" and not command:
                 break   # it prints the environment
             words = command
@@ -621,11 +737,15 @@ def _verb(stage):
             script = _shell_script(words[1:])
             if not script or script[0].startswith("$"):
                 break
+            if scripts is not None:
+                scripts.append(script[0].translate(UNQUOTED))
             words = script
         else:
             break
     if not words:
         return "", []
+    if scripts is not None and any(chr(c) in words[0] for c in UNQUOTED):
+        scripts.append(" ".join([words[0].translate(UNQUOTED)] + words[1:]))
     verb = words[0].rsplit("/", 1)[-1].lower().rstrip(")") or words[0].lower()
     if verb.endswith(".exe"):
         verb = verb[:-4]
@@ -814,7 +934,7 @@ def _stages(view):
                 yield stage, True
 
 
-def check_shell(command):
+def check_shell(command, depth=0):
     """Raise Block if a shell command crosses a line. Order: cheapest, most
     certain checks first, so the reason the agent sees is the most specific."""
     command = _mask_messages(command)
@@ -852,11 +972,33 @@ def check_shell(command):
         if m and not _is_template(m.group(0)):
             raise Block("access to a key file", m.group(0))
 
-    view = shell_view
-
     # 2. per stage: the verb decides which policy applies
+    _check_stages(shell_view, command)
+    # the same with every quoted value in one piece: in `NOTE="two words" rm -r x` the verb is `rm`
+    whole, scripts = _whole_words(command)
+    if whole is not None and depth < 5:
+        _check_stages(whole, command, scripts, {_verb(stage)[0] for stage, _ in _stages(shell_view)})
+        for script in scripts:
+            if script.strip() and script != command:
+                check_shell(script, depth + 1)
+
+    # 3. whole-command patterns
+    for pattern in (ECHO_SECRET, PS_ENV_VAR, INDIRECT_EXPANSION):
+        m = pattern.search(shell_view)
+        if m:
+            raise Block("printing a credential-shaped environment variable", m.group(0))
+    for pattern, why in OPAQUE_ANYWHERE:
+        m = pattern.search(shell_view)
+        if m:
+            raise Block("opaque read: " + why, m.group(0).strip())
+
+
+def _check_stages(view, command, scripts=None, checked=()):
+    """Raise Block for a stage whose verb may not do this. For the view that keeps quoted
+    values whole, `scripts` collects the strings a stage runs, and `checked` holds the verbs
+    of the other view, which already had the checks that read code."""
     for stage, is_first in _stages(view):
-        verb, args = _verb(stage)
+        verb, args = _verb(stage, scripts)
         if not verb:
             continue
         stage_before = view[:view.find(stage)] if stage in view else ""   # for `yes | rm -r`
@@ -874,7 +1016,8 @@ def check_shell(command):
                 raise Block("a CLI that prints or decrypts credentials", text)
         if DOCKER_INSPECT.search(text) and not (re.search(r"(--format|\s-f)\b", text) and not re.search(r"\.Env\b", text)):
             raise Block("docker inspect prints container Env (pass --format for the field you need)", text)
-        why = _opaque_read(verb, args, stage, is_first)
+        why = None if verb in checked else _opaque_read(
+            verb, [a.replace("$", "") if QUOTED[32] in a else a for a in args], stage, is_first)   # code, not a path
         if why:
             raise Block("opaque read: " + why + " - the target cannot be inspected statically; spell the path out", text)
         if verb == "find" and any(v in ("rm", "unlink", "shred") for v, _ in _find_commands(args)):
@@ -883,7 +1026,7 @@ def check_shell(command):
             if pattern.search(text):
                 raise Block("irreversible destructive command: " + why, text)
         text_only = verb in TEXT_ONLY_VERBS or (verb == "git" and args[:1] == ["commit"])
-        if not text_only:
+        if not text_only and verb not in checked:
             for pattern in ENV_IN_CODE:
                 m = pattern.search(stage)
                 if m:
@@ -897,16 +1040,6 @@ def check_shell(command):
                 m = pattern.search(stage)
                 if m:
                     raise Block("irreversible destructive command: " + why, m.group(0))
-
-    # 3. whole-command patterns
-    for pattern in (ECHO_SECRET, PS_ENV_VAR, INDIRECT_EXPANSION):
-        m = pattern.search(view)
-        if m:
-            raise Block("printing a credential-shaped environment variable", m.group(0))
-    for pattern, why in OPAQUE_ANYWHERE:
-        m = pattern.search(view)
-        if m:
-            raise Block("opaque read: " + why, m.group(0).strip())
 
 
 def check_tool(tool_name, tool_input):
