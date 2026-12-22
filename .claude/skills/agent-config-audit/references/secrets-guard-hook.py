@@ -398,7 +398,8 @@ class Block(Exception):
         """A block reason, plus a short excerpt of the input that triggered it."""
         super().__init__(reason)
         self.reason = reason
-        self.evidence = TYPED_SECRET.sub(r"\1***", evidence.translate(UNQUOTED).replace(EMPTY_WORD, "''"))[:60]
+        # Cut before the masking as well: that pattern is slow on a long word.
+        self.evidence = TYPED_SECRET.sub(r"\1***", evidence[:400].translate(UNQUOTED).replace(EMPTY_WORD, "''"))[:60]
 
 
 def _is_template(word):

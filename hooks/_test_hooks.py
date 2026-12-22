@@ -89,6 +89,7 @@ SECRETS_CASES = [
     bash("P='a src b'; rm -rf cache/$P/node_modules", BLOCK, "a variable inside the path"),
     bash('rm -rf "dist/$X"', BLOCK, "a variable inside an allowlisted dir"),
     bash("echo 'password=hunter2' $API_TOKEN", BLOCK, "the message leaves out a typed credential"),
+    bash("rm -rf src/" + "a" * 60000, BLOCK, "a long blocked command is refused in time"),
     bash("rm -rf dist/{,../src}", BLOCK, "traversal inside braces"),
     bash("rm -rf dist/{a,b}", ALLOW, "braces inside an allowlisted dir"),
     bash("rm -rf node_modules/../src", BLOCK, "traversal out of an allowlisted dir"),
