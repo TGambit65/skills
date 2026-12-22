@@ -97,4 +97,7 @@ broken - which is how the loop closes without a human noticing first.
   checks over assuming, explicit markers over the absence of errors. This is the same
   principle as *empty is not pass*, applied to infrastructure.
 - **Decide the rollback before going unattended.** "I would fix forward" is a valid
-  answer, but it has to be an answer, not a discovery made during the incident.
+  answer, but it has to be an answer, not a discovery made during the incident. With the
+  shipped `deploy.sh`, `--rollback` also **stops further deploys**, because the commit being
+  rolled back from is still the newest one. Merge the fix, then run
+  `bash factory/deploy.sh --resume`.

@@ -784,7 +784,7 @@ GOOD_LOG = ("STATIC_OK\nPROTECTED_OK\nUNIT_PASSED tests=9\nAPP_STARTED driver=li
 
 
 def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-widget",
-         branch=True):
+         branch=True, env=None):
     """Run the real gate against a synthesised run.
 
     THE BRANCH IS CREATED FOR REAL, and that is not a detail. Without it every gate run
@@ -816,9 +816,12 @@ def gate(f: Factory, log: str, verdict: str, pr_state="validating", ident="0001-
     rd = ".factory/runs/t"
     f.gate_log(rd, log)
     f.verdict(rd, verdict)
+    if branch:
+        # validate-pr writes this: the commit the log and the verdict are about.
+        f.sh(f"git rev-parse factory/{ident} > {rd}/validated.sha")
     f.clear_signals()
     rc, out = f.sh(f"bash factory/gate.sh .factory/prs/{ident}.md "
-                   f"{rd}/gate.log {rd}/verdict.json")
+                   f"{rd}/gate.log {rd}/verdict.json", env=env)
     return rc, out
 
 
@@ -901,8 +904,91 @@ def test_recorded_assumption_holds_the_merge(f: Factory):
             "reports needing four.\n")
     rc, out = gate(f, GOOD_LOG, '{"verdict":"approve"}')
     has(out, "auto-merge", "the assumption did not appear in the gate's reasoning")
-    ok(f.state_of(".factory/prs/0001-widget.md") != "merged",
-       "a change resting on an unreviewed assumption was auto-merged")
+    ok(f.state_of(".factory/prs/0001-widget.md") == "held",
+       f"a held PR was recorded as {f.state_of('.factory/prs/0001-widget.md')!r}")
+    f.tick()
+    ok(f.state_of(".factory/prs/0001-widget.md") == "held",
+       "the next level 3 tick merged a change resting on an unreviewed assumption")
+
+
+@test("an uncalibrated threshold held the merge for one tick only: the PR was written as "
+      "`passed`, and the next tick merged it")
+def test_uncalibrated_lock_stays_held(f: Factory):
+    rc, out = gate(f, GOOD_LOG + "TIER_UNCALIBRATED=2\n", '{"verdict":"approve"}')
+    has(out, "GATE_PASS_HELD", "an uncalibrated threshold did not hold the merge")
+    f.tick()
+    ok(f.state_of(".factory/prs/0001-widget.md") == "held", "the next tick moved a held PR")
+
+
+@test("a merge nobody reads needs the holdout, the static checks and the deliberate "
+      "defects to have RUN: without them the gate passes and a person merges")
+def test_unproven_checks_hold_the_merge(f: Factory):
+    for line in ("STATIC_OK\n", "HOLDOUT_PASSED scenarios=2 assertions=6\n",
+                 "MUTATIONS_TOTAL=4\nMUTATIONS_CAUGHT=4\n"):
+        g = fresh(TMP_FOR_SUBCASES, unique("unproven"))
+        try:
+            rc, out = gate(g, GOOD_LOG.replace(line, ""), '{"verdict":"approve"}')
+            ok(rc == 0 and g.state_of(".factory/prs/0001-widget.md") == "held",
+               f"without {line.split()[0]} the PR was not held:\n{out[-700:]}")
+        finally:
+            shutil.rmtree(g.root, ignore_errors=True)
+
+
+@test("the GATE merged at every autonomy level. Below 3 a person merges, so it has to stop "
+      "at `passed`; only the dispatcher ever looked at the dial")
+def test_gate_honours_the_autonomy_dial(f: Factory):
+    for level, want in (("0", "passed"), ("1", "passed"), ("2", "passed"), ("3", "merged")):
+        g = fresh(TMP_FOR_SUBCASES, unique(f"dial-{level}"))
+        try:
+            rc, out = gate(g, GOOD_LOG, '{"verdict":"approve"}', env={"FACTORY_AUTONOMY": level})
+            got = g.state_of(".factory/prs/0001-widget.md")
+            ok(rc == 0 and got == want, f"level {level}: rc={rc} state={got}\n{out[-700:]}")
+        finally:
+            shutil.rmtree(g.root, ignore_errors=True)
+
+
+@test("merge.sh below level 3, or on a held PR, merges only for a person who says so")
+def test_merge_needs_a_person_below_three_and_when_held(f: Factory):
+    f.write(".factory/assumptions/0001-widget.txt", "CAP=3\n")
+    gate(f, GOOD_LOG, '{"verdict":"approve"}')
+    pr = ".factory/prs/0001-widget.md"
+    rc, out = f.sh(f"bash factory/merge.sh {pr}")
+    ok(rc == 1 and f.state_of(pr) == "held", f"a held PR merged without --human:\n{out}")
+    low = {"FACTORY_AUTONOMY": "2"}
+    rc, out = f.sh(f"bash factory/merge.sh {pr}", env=low)
+    ok(rc == 1, f"merge.sh ignored the dial:\n{out}")
+    rc, out = f.sh(f"bash factory/merge.sh {pr} --human", env=low)
+    ok(rc == 0 and f.state_of(pr) == "merged", f"a person could not merge it:\n{out[-900:]}")
+    rc, out = f.sh("git log -1 --format=%B")
+    has(out, "Merged by a person", "the commit does not say who merged")
+    has(out, "Validated commit: ", "the commit does not name the validated commit")
+    hasnt(out, "green on re-check", "the commit claims checks merge.sh does not run")
+
+
+@test("the verdict belongs to a COMMIT: a push after validation must send the PR back, not "
+      "merge on the old verdict, and must not be parked with a person either")
+def test_a_push_after_the_verdict_is_revalidated(f: Factory):
+    pr = ".factory/prs/0001-widget.md"
+    gate(f, GOOD_LOG, '{"verdict":"approve"}', env={"FACTORY_AUTONOMY": "2"})
+    f.sh("git checkout -q factory/0001-widget && printf 'late\\n' > late.py && "
+         "git add late.py && git commit -q -m late && git checkout -q main")
+    rc, out = f.sh(f"bash factory/merge.sh {pr}")
+    ok(rc == 5 and f.state_of(pr) == "open", f"rc={rc} state={f.state_of(pr)}\n{out[-700:]}")
+    f.py(f"set {pr} state=validating")
+    f.py(f"set {pr} state=passed")
+    f.tick()
+    ok(f.state_of(pr) == "open", f"the dispatcher left a requeued PR at {f.state_of(pr)}")
+    ok(not (f.root / "late.py").exists(), "the unvalidated commit reached main")
+
+
+@test("a PR waiting for a person at level 2 must not stop the queue behind it")
+def test_waiting_pr_does_not_block_the_queue(f: Factory):
+    f.issue("0001-widget", state="in-progress")
+    f.pr("0001-widget", state="passed")
+    f.issue("0002-gadget", state="accepted")
+    rc, out = f.tick(env={"FACTORY_AUTONOMY": "2"})
+    has(out, "HOLD merge", "the waiting PR was not mentioned")
+    has(out, "DISPATCH implement-issue issues/0002-gadget.md", "the queue stopped behind it")
 
 
 @test("a green gate with a clean judge and no assumptions must actually PASS AND MERGE "
@@ -1047,6 +1133,208 @@ def test_doctor_detects_an_unedited_scaffold(f: Factory):
                    f'--repo "{f.root.as_posix()}"')
     ok("FAIL" in out or "WARN" in out or rc != 0,
        "factory_doctor reported a bare fixture as fully configured")
+
+
+def branch_with(f: Factory, script: str) -> str:
+    """Commit `script`'s changes on a branch and return what the guard says about it."""
+    rc, out = f.sh(f"git checkout -q -b factory/try && {script} && git add -A -f && "
+                   "git commit -q -m try && git checkout -q main")
+    ok(rc == 0, f"the fixture branch could not be made:\n{out}")
+    rc, out = f.sh("python factory/guard.py --base main --head factory/try")
+    return f"rc={rc}\n{out}"
+
+
+@test("the guard must see BOTH ends of a move, names git would quote, and paths that differ "
+      "only in case")
+def test_guard_sees_every_touched_path(f: Factory):
+    for script in ("mkdir old && git mv factory/gate.sh old/gate.sh",
+                   "mkdir -p 'factory/a b' && printf 'x\\n' > 'factory/a b/\u00e9 \"q\".sh'",
+                   "mkdir -p Factory2 && printf 'x\\n' > MISSION.MD"):
+        g = fresh(TMP_FOR_SUBCASES, unique("guard"))
+        try:
+            has(branch_with(g, script), "PROTECTED_VIOLATION", f"the guard allowed: {script}")
+        finally:
+            shutil.rmtree(g.root, ignore_errors=True)
+
+
+@test("the builder must not be able to replace the harness that judges it")
+def test_guard_protects_the_harness(f: Factory):
+    has(branch_with(f, "printf 'print(1)\\n' > harness/ci.py"), "PROTECTED_VIOLATION",
+        "the guard allowed a new harness/ci.py")
+
+
+@test("seeing both ends of a move must not make an ordinary rename count twice")
+def test_guard_counts_a_rename_once(f: Factory):
+    f.sh("mkdir src && for i in 1 2 3 4 5 6 7 8; do seq 1 90 > src/m$i.txt; done && "
+         "git add -A && git commit -q -m src")
+    out = branch_with(f, "git mv src lib")
+    has(out, "PROTECTED_OK", "moving eight files was refused as too large")
+
+
+@test("rolling back twice went forward to the bad build, and the next idle tick deployed it "
+      "again anyway")
+def test_rollback_goes_back_and_stays(f: Factory):
+    env = {"FACTORY_BUILD_INCLUDE": "app.py", "FACTORY_HEALTH_CMD": "python app.py",
+           "FACTORY_HEALTH_MARKERS": "app"}
+    shas = []
+    for i in range(4):
+        f.sh(f"printf '# {i}\\n' >> app.py && git commit -qam v{i}")
+        rc, out = f.sh("bash factory/deploy.sh", env=env)
+        ok("DEPLOYED sha=" in out, f"deploy {i} failed:\n{out}")
+        shas.append(f.read("builds/CURRENT").strip())
+    for want in (shas[2], shas[1]):
+        rc, out = f.sh("bash factory/deploy.sh --rollback", env=env)
+        ok(f.read("builds/CURRENT").strip() == want, f"rolled back to the wrong build:\n{out}")
+    rc, out = f.sh("bash factory/deploy.sh", env=env)
+    ok(rc == 0 and f.read("builds/CURRENT").strip() == shas[1],
+       f"a plain deploy undid the rollback:\n{out}")
+    f.sh("printf '# fixed\\n' >> app.py && git commit -qam fixed")
+    rc, out = f.sh("bash factory/deploy.sh --resume", env=env)
+    fixed = f.read("builds/CURRENT").strip()
+    ok(fixed not in shas, f"--resume did not deploy the fix:\n{out}")
+    f.sh("bash factory/deploy.sh --rollback", env=env)
+    ok(f.read("builds/CURRENT").strip() == shas[1], "rolled back to a build known to be bad")
+
+
+@test("from level 3 a health check that asserts nothing must not publish")
+def test_deploy_needs_health_markers_unattended(f: Factory):
+    env = {"FACTORY_BUILD_INCLUDE": "app.py", "FACTORY_HEALTH_CMD": "python app.py"}
+    rc, out = f.sh("bash factory/deploy.sh", env=env)
+    ok(rc != 0 and not f.read("builds/CURRENT"), f"published on exit code alone:\n{out}")
+    rc, out = f.sh("bash factory/deploy.sh", env=dict(env, FACTORY_AUTONOMY="2"))
+    ok(rc == 0, f"level 2 was refused as well:\n{out}")
+
+
+@test("FACTORY_MAX_FIX_ATTEMPTS did nothing: the cap was a 2 written into three files")
+def test_fix_cap_is_configurable(f: Factory):
+    f.pr("0001-widget", state="failed", attempts=3)
+    for cap, want in (("5", "fix-pr"), ("3", "escalate"), ("2", "escalate")):
+        rc, out = f.py("next", env={"FACTORY_MAX_FIX_ATTEMPTS": cap})
+        has(out, want, f"with a cap of {cap} and 3 attempts made")
+    rc, out = f.run("fix-pr", ".factory/prs/0001-widget.md", env={"FACTORY_MAX_FIX_ATTEMPTS": "5"})
+    hasnt(out, "cap reached", "the runner still uses its own cap")
+
+
+@test("a record was cut in half at a title containing `---`")
+def test_front_matter_fences_are_lines(f: Factory):
+    f.issue("0002-rule", title="Rework the --- divider", body="above\n\n---\n\nbelow")
+    rc, out = f.py("get issues/0002-rule.md")
+    has(out, "title=Rework the --- divider", "the title was cut")
+    has(out, "state=accepted", "everything after the title was lost")
+    rc, out = f.py("set issues/0002-rule.md state=in-progress")
+    has(f.read("issues/0002-rule.md"), "above\n\n---\n\nbelow", "the body was damaged")
+
+
+FAKE_CRONTAB = """#!/usr/bin/env bash
+T="$(dirname "$0")/table"
+case "${1:-}" in -l) cat "$T" 2>/dev/null || exit 1 ;; -) cat > "$T.new"; mv "$T.new" "$T" ;; esac
+"""
+
+
+def trigger(f: Factory, args: str, **env):
+    """Run install-trigger.sh against a crontab that is only a file."""
+    f.write("cronbin/crontab", FAKE_CRONTAB)
+    (f.root / "cronbin" / "crontab").chmod(0o755)
+    e = {"PATH": str(f.root / "cronbin") + os.pathsep + os.environ["PATH"]}
+    e.update(env)
+    return f.sh(f"bash factory/install-trigger.sh {args}", env=e)
+
+
+@test("disarming `dark-factory-app` also deleted the cron entry of `dark-factory-app2`")
+def test_disarming_leaves_other_factories_alone(f: Factory):
+    if sys.platform == "win32":
+        return
+    other = "*/30 * * * * cd /x/app2 && bash factory/orchestrator.sh  # dark-factory-app2\n"
+    f.write("cronbin/table", "MAILTO=me\n" + other)
+    trigger(f, "--install", FACTORY_TASK_NAME="dark-factory-app")
+    trigger(f, "--install", FACTORY_TASK_NAME="dark-factory-app")
+    table = f.read("cronbin/table")
+    ok(table.count("# dark-factory-app\n") == 1, f"armed twice or not at all:\n{table}")
+    trigger(f, "--remove", FACTORY_TASK_NAME="dark-factory-app")
+    ok(f.read("cronbin/table") == "MAILTO=me\n" + other,
+       f"the table was not left as it was:\n{f.read('cronbin/table')}")
+
+
+@test("the cron line must survive the path it runs in, and an interval over 59 minutes")
+def test_cron_line_is_valid(f: Factory):
+    if sys.platform == "win32":
+        return
+    g = Factory(f.root.parent / unique("it's 100% (mine)"))
+    shutil.copytree(f.root, g.root, symlinks=True)
+    try:
+        for minutes, when in (("30", "*/30 * * * *"), ("60", "0 * * * *"),
+                              ("120", "0 */2 * * *"), ("1440", "0 0 * * *")):
+            g.write("cronbin/table", "")
+            trigger(g, "--install", FACTORY_INTERVAL_MINUTES=minutes, FACTORY_TASK_NAME="t")
+            line = g.read("cronbin/table")
+            ok(line.startswith(when + " cd "), f"{minutes} minutes became:\n{line}")
+        for minutes in ("90", "0", "2000", "soon"):
+            rc, out = trigger(g, "--install", FACTORY_INTERVAL_MINUTES=minutes)
+            ok(rc != 0, f"an interval of {minutes!r} was accepted:\n{out}")
+        # What cron does with it: undo the `\\%`, hand the rest to sh.
+        command = line.split(" ", 5)[5].replace("\\%", "%").replace(
+            "bash factory/orchestrator.sh", "echo ran in")
+        subprocess.run(["sh", "-c", command.replace("ran in", 'ran in "$PWD"')], check=True)
+        has(g.read("factory-orchestrator.log"), "ran in " + str(g.root), "the wrong folder")
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import factory_doctor as D
+        ok(D.cron_line_is_for(line, g.root), "the doctor does not recognise its own line")
+        ok(not D.cron_line_is_for(line, f.root), "another checkout's line counts as this one's")
+    finally:
+        shutil.rmtree(g.root, ignore_errors=True)
+
+
+@test("two checkouts in folders of the same name must not share a task name")
+def test_task_names_differ_by_path(f: Factory):
+    names = []
+    for parent in ("a", "b"):
+        g = Factory(f.root / "twins" / parent / "app")
+        shutil.copytree(f.root / "factory", g.root / "factory")
+        rc, out = g.sh("git init -q && unset FACTORY_TASK_NAME && . factory/config.sh && "
+                       "echo $FACTORY_TASK_NAME")
+        names.append(out.strip().splitlines()[-1])
+        sys.path.insert(0, str(SKILL / "scripts"))
+        import factory_doctor as D
+        ok(sys.platform == "win32" or names[-1] == D.task_names(g.root)[0],
+           f"the doctor looks for {D.task_names(g.root)[0]}, the task is {names[-1]}")
+    ok(names[0] != names[1], f"both are called {names[0]}")
+
+
+@test("the doctor read the protected list in FACTORY_RULES.md and never the one guard.py "
+      "enforces")
+def test_doctor_reads_the_enforced_list(f: Factory):
+    cmd = (f'python "{(SKILL / "scripts" / "factory_doctor.py").as_posix()}" '
+           f'--repo "{f.root.as_posix()}"')
+    rc, out = f.sh(cmd)
+    has(out, "guard.py enforces the protected list", "the shipped list did not pass")
+    src = f.read("factory/guard.py")
+    f.write("factory/guard.py", src.replace('    "harness/*",\n', ""))
+    rc, out = f.sh(cmd)
+    has(out, "does not protect everything", "an unprotected harness was not reported")
+
+
+@test("a hand-started run recorded no cost, because the lock's exit trap replaced the one "
+      "that records it")
+def test_hand_run_records_its_cost(f: Factory):
+    f.issue("0001-widget", state="untriaged")
+    f.node_action("sort", TRIAGE_ACCEPT)
+    f.run("triage", "issues/0001-widget.md")
+    ok(list((f.root / ".factory" / "runs").glob("*-triage.json")), "no cost record was written")
+    ok(not list((f.root / ".factory" / "locks-runtime").glob("*.lock")), "the lock was left")
+
+
+@test("on TERM the lock was removed and the work carried on without it")
+def test_a_signal_stops_the_run(f: Factory):
+    if sys.platform == "win32":
+        return
+    f.issue("0001-widget", state="untriaged")
+    f.node_action("sort", TRIAGE_ACCEPT + "touch .factory/started\nsleep 2\n")
+    rc, out = f.sh("bash factory/run-workflow.sh triage issues/0001-widget.md > run.log 2>&1 & "
+                   "P=$!; for i in $(seq 100); do [ -e .factory/started ] && break; sleep 0.1; "
+                   "done; kill -TERM $P; wait $P; echo rc=$?")
+    has(out, "rc=143", "the run did not end with the signal's status")
+    ok(f.state_of("issues/0001-widget.md") == "untriaged", "the run carried on after TERM")
+    ok(not list((f.root / ".factory" / "locks-runtime").glob("*.lock")), "the lock was left")
 
 
 # =============================================================================
@@ -1245,6 +1533,98 @@ def test_gh_target_parsing_is_strict(f: Factory):
             raise Failed(f"{bad!r} was accepted as a GitHub target")
         except ValueError:
             pass
+
+
+def _pr(number=1, labels=(), author="factory-bot", branch="factory/issue-1", cross=False,
+        comments=()):
+    return {"number": number, "title": "p", "body": f"Closes #{number}", "state": "OPEN",
+            "mergedAt": None, "headRefName": branch, "baseRefName": "main",
+            "isCrossRepository": cross, "author": {"login": author},
+            "labels": [{"name": n} for n in labels], "comments": list(comments)}
+
+
+def gh_next(m, responses, prs=(), issues=(), argv=None):
+    import contextlib
+    import io
+    import json
+    responses[("api", "user")] = '{"login": "factory-bot"}'
+    responses[("pr", "list")] = json.dumps(list(prs))
+    responses[("issue", "list")] = json.dumps(list(issues))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        m.cmd_next(argv)
+    return out.getvalue().strip(), err.getvalue()
+
+
+@test("any open PR was checked out and run on the host, one from a stranger's fork included")
+def test_gh_only_the_factorys_prs_run(f: Factory):
+    m, _, responses, _ = load_gh(f)
+    for pr in (_pr(cross=True), _pr(cross=True, labels=["factory:needs-review"]),
+               _pr(author="stranger"), _pr(branch="feature/x")):
+        out, err = gh_next(m, responses, [pr])
+        ok(out.startswith("idle"), f"dispatched {out!r} for {pr}")
+        has(err, "PRS_IGNORED #1", "it was ignored without a word")
+    for pr in (_pr(), _pr(author="cole", branch="fix/y", labels=["factory:needs-review"])):
+        out, err = gh_next(m, responses, [pr])
+        ok(out == "validate-pr\tgh:pr:1", f"the factory's own work was ignored: {out!r}")
+
+
+@test("at level 4 any account's issue text started work; now a person admits strangers' issues")
+def test_gh_issue_authors_are_listed(f: Factory):
+    m, _, responses, _ = load_gh(f)
+    stranger = dict(_issue(number=7), author={"login": "stranger"})
+    old = os.environ.pop("FACTORY_ISSUE_AUTHORS", None)
+    try:
+        out, err = gh_next(m, responses, issues=[stranger])
+        ok(out.startswith("idle"), f"a stranger's issue was triaged: {out!r}")
+        has(err, "ISSUES_WAITING #7", "it was skipped without a word")
+        for value, author in (("", "acme"), ("", "factory-bot"), ("ann, Stranger", "stranger"),
+                              ("*", "anyone")):
+            os.environ["FACTORY_ISSUE_AUTHORS"] = value
+            out, err = gh_next(m, responses, issues=[dict(stranger, author={"login": author})])
+            ok(out == "triage\tgh:issue:7", f"{value!r} did not admit {author}: {out!r}")
+        os.environ["FACTORY_ISSUE_AUTHORS"] = ""
+        out, err = gh_next(m, responses, issues=[dict(
+            stranger, labels=[{"name": "factory:accepted"}])])
+        ok(out == "implement-issue\tgh:issue:7", "a person's label did not admit the issue")
+    finally:
+        os.environ.pop("FACTORY_ISSUE_AUTHORS", None)
+        if old is not None:
+            os.environ["FACTORY_ISSUE_AUTHORS"] = old
+
+
+@test("anyone could use up a PR's fix attempts by pasting the marker into comments")
+def test_gh_attempts_count_only_our_comments(f: Factory):
+    m, _, responses, _ = load_gh(f)
+    responses[("api", "user")] = '{"login": "factory-bot"}'
+    mark = m.ATTEMPT_MARKER
+    pr = _pr(comments=[{"body": mark, "author": {"login": "stranger"}, "viewerDidAuthor": False},
+                       {"body": mark, "author": {"login": "factory-bot"}},
+                       {"body": mark, "author": {"login": "x"}, "viewerDidAuthor": True}])
+    ok(m.attempts_of(pr) == 2, f"counted {m.attempts_of(pr)} of 2")
+
+
+@test("on GitHub `next` dropped --exclude, and an issue whose PR was in flight read as "
+      "stranded")
+def test_gh_next_honours_exclude(f: Factory):
+    m, _, responses, _ = load_gh(f)
+    busy = _issue(number=1, labels=["factory:in-progress"])
+    out, _ = gh_next(m, responses, [_pr(), _pr(number=2, branch="factory/issue-2")], [busy],
+                     ["--exclude", "gh:pr:1"])
+    ok(out == "validate-pr\tgh:pr:2", f"--exclude was ignored: {out!r}")
+    out, _ = gh_next(m, responses, [_pr()], [busy], ["--exclude", "gh:pr:1"])
+    ok(out.startswith("idle"), f"an issue being worked on was reported as {out!r}")
+    has(f.read("factory/state.py"), "B.cmd_next(argv)", "state.py drops the arguments")
+
+
+@test("a held PR on GitHub must be neither merged nor reported as stalled")
+def test_gh_held_waits(f: Factory):
+    m, _, responses, _ = load_gh(f)
+    out, _ = gh_next(m, responses, [_pr(labels=["factory:held"])],
+                     [_issue(labels=["factory:in-progress"])])
+    ok(out.startswith("idle"), f"a held PR was dispatched: {out!r}")
+    out, _ = gh_next(m, responses, [_pr(labels=["factory:held", "factory:approved"])])
+    ok(out.startswith("idle"), "with both labels, the one that waits must win")
 
 
 @test("every state the factory can write must have a label, or the first write of that "
@@ -1448,6 +1828,50 @@ def test_harness_runs_a_quoted_interpreter_path(f: Factory):
     has(out, "STATIC_OK", "the rung with a quoted interpreter path did not pass")
 
 
+@test("quoted arguments reached the command with their quote marks still on")
+def test_harness_unquotes_arguments(f: Factory):
+    install_harness(f)
+    f.write("harness/_args.py", "import sys\nsys.exit(0 if sys.argv[1:] == ['foo bar', 'a'] "
+                                "else 'got %r' % sys.argv[1:])\n")
+    cfg = {"cli": {"invoke": "python harness/_args.py {args}"}}
+    rc, out = f.sh("cd harness && python -c \"import appproc; app = appproc.CliApp("
+                   f"{cfg!r}); print(app.run('\\\"foo bar\\\" a'))\"")
+    has(out, "(0, ", f"the app got its argument with the quotes:\n{out}")
+    install_harness(f, static='python harness/_args.py "foo bar" a')
+    rc, out = ci(f)
+    has(out, "STATIC_OK", f"a rung got its argument with the quotes:\n{out[-500:]}")
+
+
+NOISY_SERVER = """import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        print("x" * 2000, flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+E2E_MANY_REQUESTS = """def run_e2e(app):
+    for _ in range(80):
+        app.get("/")
+    return 80
+"""
+
+
+@test("a server that logs a little on every request was reported as hung: its output went "
+      "to a pipe nobody read")
+def test_harness_survives_a_noisy_server(f: Factory):
+    install_harness(f, e2e=E2E_MANY_REQUESTS, driver="http", e2e_timeout_s=25,
+                    http={"start": "python harness/_server.py {port}", "health_path": "/",
+                          "boot_timeout_s": 15})
+    f.write("harness/_server.py", NOISY_SERVER)
+    rc, out = ci(f, env={"NO_PROXY": "*", "no_proxy": "*"})
+    has(out, "E2E_PASSED steps=80", f"the journey did not finish:\n{out[-600:]}")
+    f.write("harness/_server.py", "print('no config found'); raise SystemExit(3)")
+    rc, out = ci(f)
+    has(out, "no config found", "a server that died did not say why")
+
+
 @test("a full healthy run must reach GATE_OK and emit every marker the gate requires by "
       "default -- if it cannot, FACTORY_REQUIRED_MARKERS blocks every PR out of the box")
 def test_harness_healthy_run_emits_the_required_markers(f: Factory):
@@ -1516,6 +1940,36 @@ class Mutation:
 
 
 MUTATIONS = [
+    Mutation(
+        "gate-ignores-the-dial", "factory/gate.sh",
+        'if [ "${FACTORY_AUTONOMY:-0}" -lt 3 ]; then',
+        "if false; then",
+        "the gate asked merge.sh to merge at every autonomy level",
+        "test_gate_honours_the_autonomy_dial"),
+    Mutation(
+        "held-is-passed", "factory/gate.sh",
+        'python factory/state.py set "$PR_FILE" state=held',
+        'python factory/state.py set "$PR_FILE" state=passed',
+        "a held merge written as `passed` was merged by the next tick",
+        "test_recorded_assumption_holds_the_merge"),
+    Mutation(
+        "merge-follows-the-branch", "factory/merge.sh",
+        'if [ "$SHA" != "$HEAD_SHA" ]; then',
+        'SHA="$HEAD_SHA"; if false; then',
+        "a push after the verdict merged on the verdict for an earlier commit",
+        "test_a_push_after_the_verdict_is_revalidated"),
+    Mutation(
+        "guard-follows-renames", "factory/guard.py",
+        '"--name-only", "--no-renames", "-z", rng',
+        '"--name-only", "-z", rng',
+        "a protected file that moved was reported only under its new name",
+        "test_guard_sees_every_touched_path"),
+    Mutation(
+        "rollback-does-not-hold", "factory/deploy.sh",
+        '> "$HOLD"',
+        "> /dev/null",
+        "the next idle tick deployed the build that had just been rolled back",
+        "test_rollback_goes_back_and_stays"),
     Mutation(
         "daily-cap-inert", "factory/orchestrator.sh",
         'if [ "$DAILY_CAP" != "0" ]; then',
@@ -1640,14 +2094,9 @@ MUTATIONS = [
         "re-runs everything and misattributes which rung caught the defect",
         "test_harness_does_not_recurse_into_mutations", "harness"),
     Mutation(
-        "quoted-path-unresolved", "ci.py",
-        # Anchored on the de-quoting line rather than the `if` that guards it. The guard
-        # contains both quote characters AND a backslash, and the version of this string
-        # that went through several layers of escaping silently lost the backslash and
-        # matched nothing -- reported as SKIP, which is why SKIP is loud and is never
-        # counted as a pass. This line does the same job and contains no quotes at all.
-        "        head = head[1:-1]",
-        "        pass  # de-quoting removed by mutation",
+        "quoted-path-unresolved", "appproc.py",
+        '    if os.name != "nt":\n        return shlex.split(cmd)\n',
+        "    return shlex.split(cmd, posix=False)\n",
         "shlex.split(posix=False) leaves the QUOTES on the token, so a correct command "
         "whose interpreter path contains a space died with the exact [WinError 2] that "
         "resolve() exists to prevent",
@@ -1700,13 +2149,20 @@ def run_mutations(tmp: Path, only: str | None) -> int:
             shutil.rmtree(mutant, ignore_errors=True)
             continue
         write_lf(target, s.replace(m.find, m.replace, 1))
+        # Committed, or a test that switches branches carries the mutation off with it and
+        # then runs the original.
+        subprocess.run(["git", "commit", "-q", "-am", "mutation"], cwd=mutant, check=False)
 
         if m.scope == "harness":
             HARNESS_SRC = hmut
         PRISTINE = mutant
         sub = tmp / f"run-{m.id}"
         sub.mkdir(parents=True, exist_ok=True)
-        _, _, failures = run_suite(None, False, sub, quiet=True)
+        # The test that claims to catch it first. Only when that stays green is the whole
+        # suite needed, to tell "nothing noticed" from "something else did".
+        _, _, failures = run_suite(m.expect, False, sub, quiet=True)
+        if not failures:
+            _, _, failures = run_suite(None, False, sub, quiet=True)
         PRISTINE = clean
         HARNESS_SRC = clean_harness
         shutil.rmtree(mutant, ignore_errors=True)

@@ -391,7 +391,7 @@ to fit the widget.
 
 | what | proposed default | why it is a default, not a question |
 |---|---|---|
-| **Protected paths** | governance files, `factory/**`, `.factory/locks/**`, `.factory/holdout/**`, `.github/`, `deploy/`, `infra/`, Dockerfiles, auth and rate-limit modules, lockfiles | seed it, then ask what else. Their answer is an addition, not the list |
+| **Protected paths** | governance files, `factory/**`, `harness/**`, `.factory/locks/**`, `.factory/holdout/**`, `.github/`, `deploy/`, `infra/`, Dockerfiles, auth and rate-limit modules, lockfiles | seed it, then ask what else. Their answer is an addition, not the list |
 | **Never-committed files** | `.env*`, `*credential*`, `*secret*`, `*.pem`, keys, service accounts | a **different question** from "never edited": being unable to edit a file does not stop `git add -A` publishing one that appears next month. Becomes `FACTORY_SECRET_FILES`, and the pre-flight **refuses to start** until each is git-ignored |
 | **Where the hidden scenarios live** | `.factory/holdout/`, read-blocked per node and guarded on the diff | one right answer, already shipped. Mention the stronger options - a sibling repo, or outside version control on the runner - and take the strongest they will actually maintain. A holdout nobody updates is worse than none |
 | **PR size cap** | 500 lines, 12 files | crude and it works. Unsupervised agents ship 3,000-line PRs, and "nobody can review it" is where a factory stops being auditable even in principle |

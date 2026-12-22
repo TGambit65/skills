@@ -111,6 +111,8 @@ Every PR touching runnable code must pass the full user path from `MISSION.md`'s
 Rejected outright with no fix attempt; the PR closes and the issue escalates.
 
 **Governance:** `MISSION.md`, `FACTORY_RULES.md`, `<conventions file>`
+**The machinery and the judge:** `factory/**`, `harness/**`, `.factory/locks/**`,
+  `.factory/holdout/**`
 **CI and repo config:** `.github/**`
 **Infrastructure:** `Dockerfile*`, `docker-compose*.yml`, `deploy/**`, `infra/**`,
   `*.service`, `*.timer`, `<platform config>`

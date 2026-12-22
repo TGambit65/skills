@@ -243,8 +243,8 @@ commit, no PR and no diff did not succeed, whatever it returned.
 
 ### Limits that are not optional
 
-- **Attempt cap.** Two fix attempts per PR, then escalate. Without it a PR ping-pongs
-  until the budget is gone.
+- **Attempt cap.** Two fix attempts per PR (`FACTORY_MAX_FIX_ATTEMPTS`), then escalate.
+  Without it a PR ping-pongs until the budget is gone.
 - **Concurrency cap, starting at one.** Raise it only after the serial version is
   boring. When you do raise it, add a per-target lock: never dispatch a workflow whose
   (workflow, target) pair is already in flight, or two runs will race on the same PR.
@@ -252,6 +252,11 @@ commit, no PR and no diff did not succeed, whatever it returned.
   in one expensive burst.
 - **Flood protection**, if other people can file issues. Cap issues per author per
   day; exempt yourself.
+- **Whose work it runs.** Validating a PR runs its code on the factory's machine. The shipped
+  backend only picks up PRs the factory opened itself, or that somebody with rights on the
+  repository labelled `factory:*`, and never one from a fork. At level 4 it triages issues
+  only from the accounts in `FACTORY_ISSUE_AUTHORS`; label anybody else's
+  `factory:accepted` to admit it. Widen either one deliberately.
 - **A stop button.** A kill file the dispatcher checks, or disabling the schedule.
   Obvious, documented, and tested once on purpose.
 

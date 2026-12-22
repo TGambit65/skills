@@ -28,7 +28,8 @@ GitHub owns them:
 
   pr      open          open,   factory:needs-review
           validating    open,   factory:in-progress
-          passed        open,   factory:approved      <- passed, merge held
+          passed        open,   factory:approved      <- passed, may be merged
+          held          open,   factory:held          <- passed, a person decides
           failed        open,   factory:needs-fix
           needs-human   open,   factory:needs-human
           rejected      CLOSED, factory:rejected
@@ -64,6 +65,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # for `state`
 
 # The six labels Cole created, plus the three the move showed were missing. Every one of
 # them is a state the file backend could already express; none is a new concept.
@@ -78,6 +80,7 @@ LABEL_FOR_STATE = {
     "open": "factory:needs-review",
     "validating": "factory:in-progress",
     "passed": "factory:approved",
+    "held": "factory:held",
     "failed": "factory:needs-fix",
     "merged": "factory:approved",
 }
@@ -170,7 +173,7 @@ def pr_state(obj) -> str:
         return "merged"           # native state wins; a merge cannot be un-labelled
     if obj["state"].upper() == "CLOSED":
         return "rejected"
-    for st in ("needs-human", "failed", "passed", "validating", "open"):
+    for st in ("needs-human", "failed", "held", "passed", "validating", "open"):
         if LABEL_FOR_STATE[st] in labels:
             return st
     # An open PR with no factory label is waiting to be reviewed, which is exactly what
@@ -181,7 +184,64 @@ def pr_state(obj) -> str:
 
 ISSUE_FIELDS = "number,title,body,labels,state,stateReason,createdAt,author"
 PR_FIELDS = ("number,title,body,labels,state,headRefName,baseRefName,mergedAt,"
-             "mergeable,mergeStateStatus,isCrossRepository,comments,url")
+             "mergeable,mergeStateStatus,isCrossRepository,comments,url,author,headRefOid")
+
+
+# --- whose work is it --------------------------------------------------------
+# Validating a PR RUNS ITS CODE on this machine, and triaging an issue hands its text to an
+# agent. On a public repository anyone can open either, so neither may be picked up merely
+# because it exists.
+_LOGIN: str | None = None
+
+
+def factory_login() -> str:
+    """The account this factory acts as: FACTORY_ACCOUNT, or whoever `gh` is signed in as."""
+    global _LOGIN
+    if _LOGIN is None:
+        _LOGIN = os.environ.get("FACTORY_ACCOUNT", "").strip()
+        if not _LOGIN:
+            try:
+                _LOGIN = (gh_json("api", "user") or {}).get("login") or ""
+            except GhError as e:
+                raise GhError(f"cannot tell which account the factory runs as ({e}). Set "
+                              f"FACTORY_ACCOUNT in factory/config.sh to its login") from e
+        if not _LOGIN:
+            raise GhError("cannot tell which account the factory runs as. Set "
+                          "FACTORY_ACCOUNT in factory/config.sh to its login")
+    return _LOGIN
+
+
+def _login_of(obj: dict) -> str:
+    return ((obj.get("author") or {}).get("login") or "").lower()
+
+
+def is_factory_pr(pr: dict) -> bool:
+    """May the factory check this PR out and run it?
+
+    Never a PR from another repository. Otherwise one the factory opened on its own branch,
+    or one somebody labelled `factory:*`: labelling needs triage rights, so that is a
+    person with a role here handing it over on purpose.
+    """
+    if pr.get("isCrossRepository") is not False:      # unknown is not "ours"
+        return False
+    if any(l in STATE_LABELS for l in _labels(pr)):
+        return True
+    return ((pr.get("headRefName") or "").startswith("factory/")
+            and _login_of(pr) == factory_login().lower())
+
+
+def may_triage(issue: dict) -> bool:
+    """Is this issue's author on the list whose issues are triaged without a person?
+
+    FACTORY_ISSUE_AUTHORS, separated by spaces or commas; `*` means anyone. Empty means the
+    repository's owner and the factory's own account. Anybody else's issue waits until a
+    person labels it `factory:accepted`, which admits it.
+    """
+    raw = os.environ.get("FACTORY_ISSUE_AUTHORS", "").replace(",", " ").lower().split()
+    if "*" in raw:
+        return True
+    allowed = set(raw) or {repo().split("/")[0].lower(), factory_login().lower()}
+    return _login_of(issue) in allowed
 
 
 def fetch(target: str) -> dict:
@@ -206,9 +266,14 @@ def priority_of(obj) -> str:
 
 
 def attempts_of(pr: dict) -> int:
-    """The fix-attempt cap, counted from marker comments. FACTORY_RULES.md 8."""
-    return sum(1 for c in (pr.get("comments") or [])
-               if ATTEMPT_MARKER in (c.get("body") or ""))
+    """The fix attempts so far, counted from marker comments. FACTORY_RULES.md 8.
+
+    Only the factory's own comments: anyone can paste the marker into a comment, and on a
+    public repository that would spend a PR's attempts for it.
+    """
+    marked = [c for c in (pr.get("comments") or []) if ATTEMPT_MARKER in (c.get("body") or "")]
+    return sum(1 for c in marked
+               if c.get("viewerDidAuthor") or _login_of(c) == factory_login().lower())
 
 
 def issue_for_pr(pr: dict) -> str:
@@ -438,9 +503,16 @@ def bump_attempt(target: str) -> int:
     kind, num = parse_target(target)
     if kind != "pr":
         raise ValueError("fix attempts are counted on PRs")
+    from state import max_fix_attempts
+    before = attempts_of(fetch(target))
     comment(target, f"{ATTEMPT_MARKER}\n"
-                    "**factory/fix-pr** - fix attempt recorded (FACTORY_RULES.md §8, cap 2).")
-    return attempts_of(fetch(target))
+                    "**factory/fix-pr** - fix attempt recorded (FACTORY_RULES.md §8, "
+                    f"cap {max_fix_attempts()}).")
+    after = attempts_of(fetch(target))
+    if after <= before:
+        raise GhError("the attempt was posted but not counted, so the cap would never be "
+                      "reached. FACTORY_ACCOUNT must be the login that posts the comments")
+    return after
 
 
 # --- the stop button ---------------------------------------------------------
@@ -474,11 +546,20 @@ PRIORITIES = ["critical", "high", "medium", "low"]
 def _open_prs() -> list[dict]:
     raw = gh_json("pr", "list", "--state", "open", "--json", PR_FIELDS, "--limit", "100")
     out = []
+    ignored = []
     for p in raw or []:
+        if not is_factory_pr(p):
+            ignored.append(f"#{p['number']}")
+            continue
         p["_kind"] = "pr"
         p["_state"] = pr_state(p)
         p["_target"] = f"gh:pr:{p['number']}"
         out.append(p)
+    if ignored:
+        # Said, not silent, and on stderr: stdout is the answer the dispatcher parses.
+        print(f"PRS_IGNORED {' '.join(ignored)}: not the factory's own, so not run here. "
+              f"Label one of this repository's branches factory:needs-review to hand it "
+              f"over.", file=sys.stderr)
     return sorted(out, key=lambda p: p["number"])
 
 
@@ -508,11 +589,14 @@ def cmd_next(argv: list[str] | None = None) -> int:
     if "--exclude" in argv:
         skip = {t.strip() for t in argv[argv.index("--exclude") + 1].split(",") if t.strip()}
 
-    prs = [p for p in _open_prs() if p["_target"] not in skip]
+    all_prs = _open_prs()
+    prs = [p for p in all_prs if p["_target"] not in skip]
 
     failed = [p for p in prs if p["_state"] == "failed"]
+    from state import max_fix_attempts
+    cap = max_fix_attempts()
     for p in failed:
-        if attempts_of(p) < 2:
+        if attempts_of(p) < cap:
             print(f"fix-pr\t{p['_target']}")
             return 0
     if failed:
@@ -542,16 +626,25 @@ def cmd_next(argv: list[str] | None = None) -> int:
         print(f"implement-issue\t{ready[0]['_target']}")
         return 0
 
+    waiting = []
     for i in issues:
         if i["_state"] == "untriaged":
-            print(f"triage\t{i['_target']}")
-            return 0
+            if may_triage(i):
+                print(f"triage\t{i['_target']}")
+                return 0
+            waiting.append(f"#{i['number']}")
+    if waiting:
+        print(f"ISSUES_WAITING {' '.join(waiting)}: filed by accounts not in "
+              f"FACTORY_ISSUE_AUTHORS. Label one factory:accepted to admit it.",
+              file=sys.stderr)
 
     # See the same block in state.py::cmd_next. A PR left in `validating` by a run that
     # never came back is the one live state no branch above looks at, so it was answered
     # as `idle`. Reported, not acted on: only the orchestrator holds the runtime lock that
     # separates "still running" from "died".
-    referenced = {issue_for_pr(p) for p in prs}
+    # Every PR counts here, the excluded ones too: an issue whose PR is in flight right now
+    # is not stranded.
+    referenced = {issue_for_pr(p) for p in all_prs}
     for i in issues:
         if i["_state"] == "in-progress" and i["_target"] not in referenced:
             print("stalled" + chr(9) + i["_target"])
@@ -601,6 +694,8 @@ def cmd_get(argv: list[str]) -> int:
         print(f"attempts={attempts_of(obj)}")
         print(f"issue={issue_for_pr(obj)}")
         print(f"url={obj.get('url', '')}")
+        print(f"head-sha={obj.get('headRefOid', '')}")
+        print(f"ours={'yes' if is_factory_pr(obj) else 'no'}")
     print(f"labels={','.join(_labels(obj))}")
     return 0
 

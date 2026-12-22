@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Component 3. THE LOOP IS NOT CLOSED UNTIL A STRANGER CAN SEE THE CHANGE.
 #
-#   bash factory/deploy.sh [--rollback]
+#   bash factory/deploy.sh               build, check and publish HEAD
+#   bash factory/deploy.sh --rollback    back to the build before this one, and STAY there
+#   bash factory/deploy.sh --resume      clear the rollback's hold, then deploy HEAD
 #
 # If merging does not put code in front of a user, you have built a PR generator with
 # extra steps, and the validation harness has been proving things about software nobody
@@ -53,18 +55,44 @@ FACTORY_HEALTH_MARKERS="${FACTORY_HEALTH_MARKERS:-}"
 BUILDS="builds"
 POINTER="$BUILDS/CURRENT"
 HISTORY="$BUILDS/HISTORY"
+HOLD="$BUILDS/HOLD"
 
 mkdir -p "$BUILDS"
 
 # --- rollback ----------------------------------------------------------------
 if [ "${1:-}" = "--rollback" ]; then
   [ -s "$HISTORY" ] || { echo "ROLLBACK_FAILED: no deploy history"; exit 1; }
-  PREV=$(tail -2 "$HISTORY" | head -1 | awk '{print $2}')
-  [ -n "$PREV" ] && [ -d "$BUILDS/$PREV" ] \
-    || { echo "ROLLBACK_FAILED: no previous build to roll back to"; exit 1; }
+  CURRENT="$(cat "$POINTER" 2>/dev/null || true)"
+  # The newest build that was deployed BEFORE the current one and has not itself been rolled
+  # back from. Not "the line above": after one rollback that line is the bad build, so a
+  # second rollback used to go forward to it.
+  PREV=""
+  for CANDIDATE in $(awk -v cur="$CURRENT" '
+      $3 == "deploy"   { n++; sha[n] = $2; bad[$2] = 0; if ($2 == cur) last = n }
+      $3 == "rollback" { sub(/^from=/, "", $4); if ($4 != "") bad[$4] = 1 }
+      END { for (i = (last ? last : n + 1) - 1; i > 0; i--)
+              if (sha[i] != cur && !bad[sha[i]]) print sha[i] }' "$HISTORY"); do
+    if [ -d "$BUILDS/$CANDIDATE" ]; then PREV="$CANDIDATE"; break; fi
+  done
+  [ -n "$PREV" ] || { echo "ROLLBACK_FAILED: no previous build to roll back to"; exit 1; }
+  # The hold first. The dispatcher runs this script on every idle tick, and HEAD is still
+  # the commit being rolled back from, so without it the next tick put the bad build back.
+  echo "$(date -u +%FT%TZ) rolled back from $CURRENT to $PREV" > "$HOLD"
   echo "$PREV" > "$POINTER"
-  echo "$(date -u +%FT%TZ) $PREV rollback" >> "$HISTORY"
-  echo "ROLLED_BACK to=$PREV"
+  echo "$(date -u +%FT%TZ) $PREV rollback from=$CURRENT" >> "$HISTORY"
+  echo "ROLLED_BACK to=$PREV from=$CURRENT"
+  echo "HELD: nothing deploys until you run: bash factory/deploy.sh --resume"
+  exit 0
+fi
+
+case "${1:-}" in
+  "") : ;;
+  --resume) rm -f "$HOLD"; echo "DEPLOY_RESUMED" ;;
+  *) echo "usage: bash factory/deploy.sh [--rollback|--resume]"; exit 2 ;;
+esac
+
+if [ -f "$HOLD" ]; then
+  echo "DEPLOY_HELD: $(head -1 "$HOLD"). Merge the fix, then: bash factory/deploy.sh --resume"
   exit 0
 fi
 
@@ -135,6 +163,18 @@ if [ -z "$FACTORY_HEALTH_CMD" ]; then
   echo "  Set it to a command that starts this build and proves it worked, and set"
   echo "  FACTORY_HEALTH_MARKERS to what its output must contain. Pointer NOT moved."
   exit 1
+fi
+
+# Exit zero with nothing asserted is a process that ended, not an app that works. While a
+# person merges they can look; from level 3 on nobody does.
+if [ -z "${FACTORY_HEALTH_MARKERS// /}" ]; then
+  if [ "${FACTORY_AUTONOMY:-0}" -ge 3 ]; then
+    echo "HEALTH_MARKERS_MISSING: FACTORY_HEALTH_MARKERS is empty in factory/config.sh, and at"
+    echo "  autonomy level $FACTORY_AUTONOMY nobody checks the build by hand. Name what a healthy"
+    echo "  start prints. Pointer NOT moved."
+    exit 1
+  fi
+  echo "HEALTH_NOTE: FACTORY_HEALTH_MARKERS is empty, so only the exit code is checked. Level 3 refuses this."
 fi
 
 if ! ( cd "$DEST" && eval "$FACTORY_HEALTH_CMD" ) > "$HEALTH_LOG" 2>&1; then

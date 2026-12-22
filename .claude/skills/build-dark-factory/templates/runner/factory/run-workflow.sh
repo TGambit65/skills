@@ -95,7 +95,19 @@ export FACTORY_RUN_ID="$RUN"
 # The teardown step in the YAML says `always: true`; bash does not honour a YAML comment,
 # and the final `cost.py record` line was unreachable on every escalation and every
 # blocked gate. A trap is what `always` actually means here.
-trap 'python factory/cost.py record "$RUN" >/dev/null 2>&1 || true' EXIT
+#
+# ONE exit handler for the whole script. A second `trap ... EXIT` REPLACES the first, which
+# is how hand-started runs came to record no cost: the lock's trap was installed further
+# down. Anything else that must happen on the way out goes in here. A signal exits, so the
+# work does not carry on without its lock.
+SELF_LOCK=""
+on_exit() {
+  python factory/cost.py record "$RUN" >/dev/null 2>&1 || true
+  [ -z "$SELF_LOCK" ] || rm -f "$SELF_LOCK"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 log() { echo "[$(date -u +%FT%TZ)] [$WORKFLOW/$TARGET] $*"; }
 
@@ -278,7 +290,8 @@ node() {                # node <name> <model> <prompt-file> <allowed-tools>
            -e "s|{{branch}}|${BRANCH:-}|g" \
            -e "s|{{base}}|$BASE|g" \
            -e "s|{{prfile}}|${PRFILE:-}|g" \
-           -e "s|{{attempts}}|${ATTEMPTS:-0}|g" \
+           -e "s|{{attempts}}|$((${ATTEMPTS:-0} + 1))|g" \
+           -e "s|{{max_attempts}}|$FACTORY_MAX_FIX_ATTEMPTS|g" \
            -e "s|{{rundir}}|$RUNDIR|g" \
            -e "s|{{findings}}|${FINDINGS:-}|g" \
            -e "s|{{gatelog}}|${FINDINGS_LOG:-}|g" \
@@ -393,18 +406,18 @@ if [ -z "${FACTORY_LOCK_HELD:-}" ]; then
   SELF_LOCKDIR=".factory/locks-runtime"
   mkdir -p "$SELF_LOCKDIR"
   SELF_KEY="$(echo "${WORKFLOW}-${TARGET}" | tr '/.:' '---')"
-  SELF_LOCK="$SELF_LOCKDIR/$SELF_KEY.lock"
+  LOCK_PATH="$SELF_LOCKDIR/$SELF_KEY.lock"
   set -C
-  if ! echo "$$ $(date -u +%FT%TZ) hand-run" > "$SELF_LOCK" 2>/dev/null; then
+  if ! echo "$$ $(date -u +%FT%TZ) hand-run" > "$LOCK_PATH" 2>/dev/null; then
     set +C
-    echo "REFUSED: $WORKFLOW $TARGET is already in flight ($SELF_LOCK)."
+    echo "REFUSED: $WORKFLOW $TARGET is already in flight ($LOCK_PATH)."
     echo "  Another run - a cron tick, or another terminal - holds this target. Two runs on"
     echo "  one target means the second judges a tree the first is still editing."
     echo "  Wait for it, or remove the lock if you know its process is gone."
     exit 4
   fi
   set +C
-  trap 'rm -f "$SELF_LOCK"' EXIT INT TERM
+  SELF_LOCK="$LOCK_PATH"      # only now is it ours to remove
   log "LOCK_TAKEN $SELF_LOCK (hand-run)"
 fi
 
@@ -583,7 +596,8 @@ case "$WORKFLOW" in
       PR_TITLE="$(grep -m1 '^title:' "$PRFILE" | cut -d: -f2- | sed 's/^ *//' || true)"
       [ -n "$PR_TITLE" ] || PR_TITLE="$TITLE"
       # Body is everything after the front matter, plus the link GitHub acts on.
-      python -c "import io,sys;t=io.open(sys.argv[1],encoding='utf-8').read();print(t.split('---',2)[2].lstrip() if t.startswith('---') else t)"         "$PRFILE" > "$RUNDIR/pr.body.md"
+      python factory/state.py pr-body "$PRFILE" > "$RUNDIR/pr.body.md" \
+        || escalate "could not read the PR record at $PRFILE"
       printf '\n---\nCloses #%s\n\nOpened by `factory/run-workflow.sh` (implement-issue, run `%s`). No human read this diff.\n' \
         "$ISSUE_NUM" "$RUN" >> "$RUNDIR/pr.body.md"
 
@@ -608,6 +622,11 @@ case "$WORKFLOW" in
     ;;
 
   validate-pr)
+    # Validating runs the branch's code on this machine. state.py decides whose PR this is.
+    if [ "$GH" -eq 1 ] && [ "$(read_fm ours "$TARGET")" != "yes" ]; then
+      log "REFUSED: $TARGET comes from another repository, or is not a branch the factory opened. Nothing was run."
+      exit 3
+    fi
     BRANCH="$(read_fm branch "$TARGET")"
     [ -n "$BRANCH" ] || escalate "no branch on $TARGET"
     ISSUE_REF="$(read_fm issue "$TARGET")"
@@ -618,7 +637,7 @@ case "$WORKFLOW" in
       materialise "$ISSUE_REF" || escalate "could not read $ISSUE_REF"
       git fetch --quiet origin "$BRANCH:refs/remotes/origin/$BRANCH" 2>/dev/null || true
       CHECKOUT="origin/$BRANCH"
-      git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || CHECKOUT="$BRANCH"
+      git rev-parse --verify --quiet "$CHECKOUT" >/dev/null || escalate "origin has no branch $BRANCH"
     else
       ISSUE_REF="$(read_fm issue "$TARGET")"
       ISSUE_FILE="$ISSUE_REF"
@@ -645,10 +664,16 @@ case "$WORKFLOW" in
       log "REBASE_NOT_NEEDED $CHECKOUT already contains $BASE"
     else
       log "REBASE_REQUIRED $CHECKOUT is behind $BASE - rebasing before validation"
+      # This rebases the LOCAL branch, so make it what origin has first. A stale one would be
+      # pushed over commits that exist only on the remote.
+      [ "$GH" -eq 0 ] || git branch -f "$BRANCH" "$CHECKOUT" >/dev/null 2>&1 \
+        || escalate "could not bring the local $BRANCH up to date with origin"
       if git rebase "$BASE" "$BRANCH" >/dev/null 2>&1; then
         git checkout -q - 2>/dev/null || git checkout -q main 2>/dev/null || true
         log "REBASED $BRANCH onto $BASE; everything below judges the rebased tree"
-        [ "$GH" -eq 1 ] && { git push -q --force-with-lease origin "$BRANCH" || log "REBASE_PUSH_FAILED (validating locally)"; }
+        # A failed push stops here. Validating a tree origin does not have would produce a
+        # verdict on a commit that can never be the one that merges.
+        [ "$GH" -eq 0 ] || git push -q --force-with-lease origin "$BRANCH" || escalate "$BRANCH was rebased onto $BASE but could not be pushed"
         CHECKOUT="$BRANCH"
       else
         git rebase --abort >/dev/null 2>&1 || true
@@ -658,6 +683,10 @@ case "$WORKFLOW" in
 
     prepare_worktree_path "$WT"
     git worktree add --detach "$WT" "$CHECKOUT" >/dev/null 2>&1 || escalate "could not check out $CHECKOUT"
+    # From here on the COMMIT, not the name: the guard, the diff, the judge and the merge all
+    # refer to the one that was checked out, whatever the branch does meanwhile.
+    CHECKOUT="$(git -C "$WT" rev-parse HEAD)"
+    printf '%s\n' "$CHECKOUT" > "$RUNDIR/validated.sha"
     # The gate below runs the BRANCH's code in this worktree, and the judge holds Read with
     # --add-dir "$ROOT", where a relative Read(.env) deny does not reach. Same check as a
     # build lap, before either one starts.
@@ -724,8 +753,12 @@ case "$WORKFLOW" in
     ;;
 
   fix-pr)
+    if [ "$GH" -eq 1 ] && [ "$(read_fm ours "$TARGET")" != "yes" ]; then
+      log "REFUSED: $TARGET comes from another repository, or is not a branch the factory opened. Nothing was run."
+      exit 3
+    fi
     ATTEMPTS="$(read_fm attempts "$TARGET")"
-    [ "${ATTEMPTS:-0}" -lt 2 ] || escalate "fix-attempt cap reached (FACTORY_RULES.md 8)"
+    [ "${ATTEMPTS:-0}" -lt "$FACTORY_MAX_FIX_ATTEMPTS" ] || escalate "fix-attempt cap reached (FACTORY_RULES.md 8)"
 
     # THE FINDINGS, written by gate.sh when it recorded `request_changes`. ABSOLUTE,
     # because the fix node cd's into its worktree and a relative path resolves there.
@@ -780,7 +813,7 @@ case "$WORKFLOW" in
     # tripwire, which is the only place allowed to.
     python factory/state.py set "$TARGET" state=open \
       || escalate "the fix is committed on $BRANCH but the PR could not be returned to 'open' for re-validation; it would otherwise sit in a state the dispatcher does not look at"
-    log "fixed; back to the independent validator (attempt $((ATTEMPTS + 1))/2)"
+    log "fixed; back to the independent validator (attempt $((ATTEMPTS + 1))/$FACTORY_MAX_FIX_ATTEMPTS)"
     ;;
 
   triage)

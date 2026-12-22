@@ -51,6 +51,10 @@ factory-*.log
 # validator reads.
 .factory/findings/
 
+# Which commit the gate approved, read by merge.sh. A branch that could supply this file
+# could name itself as validated.
+.factory/validated/
+
 # Every lap creates one of these. `run-workflow.sh` adds `.worktrees/i<n>` for the
 # implementer and `.worktrees/v<n>` for the validator, and a crashed run can leave the
 # directory behind - `git worktree remove --force` drops git's record and still leaves

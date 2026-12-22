@@ -28,6 +28,9 @@ Exit codes: 0 clean (warnings allowed) · 1 one or more FAILs · 2 could not run
 from __future__ import annotations
 
 import argparse
+import ast
+import fnmatch
+import hashlib
 import json
 import re
 import shlex
@@ -366,6 +369,66 @@ def check_protected(root: Path, gov: dict[str, Path], rep: Report) -> None:
                 missing)
     else:
         rep.add(OK, "protected-list", "all governance files are on the protected list")
+    check_guard_list(root, gov, rep)
+
+
+def guard_patterns(guard: Path) -> "list[str] | None":
+    """The PROTECTED list guard.py enforces, read from its source without running it."""
+    try:
+        tree = ast.parse(read(guard))
+    except (SyntaxError, ValueError):
+        return None
+    out: list[str] = []
+    found = False
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "PROTECTED" for t in targets) \
+                and isinstance(node.value, ast.List):
+            found = True
+            out += [e.value for e in node.value.elts
+                    if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+    return out if found else None
+
+
+def check_guard_list(root: Path, gov: dict[str, Path], rep: Report) -> None:
+    """The list guard.py ENFORCES must cover what the rules say is protected.
+
+    FACTORY_RULES.md is prose. A path named there and missing from guard.py is protected on
+    paper only, and that is the difference this check used to miss.
+    """
+    guard = root / "factory" / "guard.py"
+    if not guard.is_file():
+        return
+    patterns = guard_patterns(guard)
+    if patterns is None:
+        rep.add(WARN, "protected-list", "could not read the PROTECTED list in factory/guard.py",
+                "it has to be a plain list of strings, so that it can be checked")
+        return
+    need = [rel(p, root) for p in gov.values()]
+    need += ["factory/guard.py", "factory/gate.sh", "factory/merge.sh",
+             ".factory/locks/floor.json", ".factory/holdout/run.py"]
+    if (root / "harness").is_dir():
+        need += ["harness/ci.py", "harness/mutations/defects.json"]
+
+    def covered(path: str) -> bool:
+        p = path.replace("\\", "/").lower()
+        return any(fnmatch.fnmatch(p, pat.lower())
+                   or fnmatch.fnmatch(p.rsplit("/", 1)[-1], pat.lower()) for pat in patterns)
+
+    missing = [p for p in need if not covered(p)]
+    if missing:
+        rep.add(FAIL, "protected-list",
+                "factory/guard.py does not protect everything the builder is judged by",
+                "add these to PROTECTED in factory/guard.py. Naming them in "
+                "FACTORY_RULES.md does not enforce anything",
+                missing)
+    else:
+        rep.add(OK, "protected-list", "factory/guard.py enforces the protected list")
 
 
 def check_ignored_secrets(root: Path, rep: Report) -> None:
@@ -1036,6 +1099,28 @@ def check_independence_line(root: Path, rep: Report) -> None:
                 "templates/harness/mutations/")
 
 
+def task_names(root: Path) -> "list[str]":
+    """The names install-trigger.sh may have used for this checkout: the current one, which
+    ends in the first 8 characters of git's blob hash of the path, and the older one."""
+    path = root.resolve().as_posix().encode("utf-8")
+    digest = hashlib.sha1(b"blob %d\0" % len(path) + path).hexdigest()[:8]
+    return [f"dark-factory-{root.resolve().name}-{digest}", f"dark-factory-{root.resolve().name}"]
+
+
+def cron_line_is_for(line: str, root: Path) -> bool:
+    """Does this crontab line start THIS repository's dispatcher?
+
+    Any repository's `orchestrator.sh` used to count, so one armed factory made every other
+    checkout on the machine look armed.
+    """
+    line = line.strip()
+    if not line or line.startswith("#") or "orchestrator.sh" not in line:
+        return False
+    line = line.replace("\\%", "%").replace("'\\''", "'")
+    path = re.escape(root.resolve().as_posix())
+    return re.search(rf"(?<![\w./-]){path}(?=['\"\s;&/]|$)", line) is not None
+
+
 def check_trigger_armed(root: Path, rep: Report) -> None:
     """Is anything actually going to wake this repository up?
 
@@ -1048,24 +1133,27 @@ def check_trigger_armed(root: Path, rep: Report) -> None:
     a run; a scheduler polls and dispatches at most one thing per tick. So the question is
     never "is the webhook wired up", it is "is the timer running".
     """
-    name_hint = f"dark-factory-{root.name}"
+    names = task_names(root)
     armed, how = False, ""
 
     try:
         r = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0 and ("orchestrator.sh" in r.stdout or name_hint in r.stdout):
+        if r.returncode == 0 and any(cron_line_is_for(line, root)
+                                     for line in r.stdout.splitlines()):
             armed, how = True, "cron"
     except (OSError, subprocess.SubprocessError):
         pass
 
     if not armed:
-        try:
-            r = subprocess.run(["schtasks", "/Query", "/TN", name_hint],
-                               capture_output=True, text=True, timeout=15)
-            if r.returncode == 0:
-                armed, how = True, "Windows Task Scheduler"
-        except (OSError, subprocess.SubprocessError):
-            pass
+        for name in names:
+            try:
+                r = subprocess.run(["schtasks", "/Query", "/TN", name],
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode == 0:
+                    armed, how = True, "Windows Task Scheduler"
+                    break
+            except (OSError, subprocess.SubprocessError):
+                break
 
     declared, _ = _declared_level(root)
 

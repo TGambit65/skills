@@ -55,7 +55,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ISSUE_STATES = ["untriaged", "accepted", "deferred", "rejected",
                 "needs-human", "in-progress", "done"]
-PR_STATES = ["open", "validating", "passed", "failed", "merged", "rejected"]
+PR_STATES = ["open", "validating", "passed", "held", "failed", "merged", "rejected"]
 
 # FACTORY_RULES.md 1. Anything not on this table is refused.
 TRANSITIONS = {
@@ -75,7 +75,7 @@ TRANSITIONS = {
     # disposition is reachable. It is NOT a state any node may leave in place.
     "closed-unlabelled": {"done", "deferred", "rejected", "needs-human"},
     "open": {"validating", "needs-human"},
-    "validating": {"passed", "failed", "rejected", "needs-human"},
+    "validating": {"passed", "held", "failed", "rejected", "needs-human"},
     # `failed -> open`, and the arrow used to point at `validating` instead. That one
     # entry made the entire fix loop unreachable, and it failed in the quietest way this
     # system has:
@@ -113,10 +113,38 @@ TRANSITIONS = {
     # an edge case. `open` is the right target: validate-pr rebases before it validates, so
     # a requeued PR is judged on the tree that will actually merge.
     "passed": {"merged", "open", "needs-human"},
+    # Every gate was green and a PERSON still has to decide: a recorded assumption, a
+    # threshold nobody has set, a check that did not run. Its own state because it used to
+    # be written as `passed`, and `passed` is what the dispatcher merges. `next` never
+    # returns it, and merge.sh refuses it without --human.
+    "held": {"merged", "open", "needs-human"},
     "merged": set(),
 }
 
 PRIORITIES = ["critical", "high", "medium", "low"]
+
+
+def max_fix_attempts() -> int:
+    """The fix cap from factory/config.sh. Both backends and the runner read this one value."""
+    raw = os.environ.get("FACTORY_MAX_FIX_ATTEMPTS", "").strip() or "2"
+    if not raw.isdigit():
+        raise SystemExit(f"FACTORY_MAX_FIX_ATTEMPTS is {raw!r}; expected a whole number")
+    return int(raw)
+
+
+def split_front_matter(text: str) -> "tuple[str, str] | None":
+    """(front matter, body), or None when there is none.
+
+    The fences are whole LINES. Splitting on the three characters anywhere cut a record in
+    half at a title such as `Rework the --- divider`.
+    """
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != "---":
+        return None
+    for i, line in enumerate(lines[1:], 1):
+        if line.rstrip() == "---":
+            return "".join(lines[1:i]), "".join(lines[i + 1:])
+    return None
 
 
 def backend() -> str:
@@ -139,10 +167,11 @@ def parse(path: str) -> dict:
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
     meta: dict[str, str] = {"_path": os.path.relpath(path, ROOT).replace("\\", "/")}
-    if not text.startswith("---"):
+    split = split_front_matter(text)
+    if split is None:
         meta["_body"] = text
         return meta
-    _, fm, body = text.split("---", 2)
+    fm, body = split
     for line in fm.strip().splitlines():
         if ":" in line and not line.strip().startswith("#"):
             k, v = line.split(":", 1)
@@ -258,14 +287,15 @@ def cmd_next(argv: list[str]) -> int:
     skip = _excluded(argv)
     prs = [p for p in load("prs") if p["_path"] not in skip]
 
+    cap = max_fix_attempts()
     failed = [p for p in prs if p.get("state") == "failed"
-              and int(p.get("attempts", 0)) < 2]
+              and int(p.get("attempts", 0)) < cap]
     if failed:
         print(f"fix-pr\t{failed[0]['_path']}")
         return 0
 
     capped = [p for p in prs if p.get("state") == "failed"
-              and int(p.get("attempts", 0)) >= 2]
+              and int(p.get("attempts", 0)) >= cap]
     if capped:
         print(f"escalate\t{capped[0]['_path']}")
         return 0
@@ -378,7 +408,7 @@ def gh_main(cmd: str, argv: list[str]) -> int:
     import gh_backend as B
     try:
         if cmd == "next":
-            return B.cmd_next()
+            return B.cmd_next(argv)
         if cmd == "list":
             return B.cmd_list(argv)
         if cmd == "get":
@@ -420,6 +450,15 @@ def gh_main(cmd: str, argv: list[str]) -> int:
     return 2
 
 
+def pr_body(argv: list[str]) -> int:
+    """A PR record without its front matter: what becomes the pull request's description."""
+    with open(argv[0], encoding="utf-8") as fh:
+        text = fh.read()
+    split = split_front_matter(text)
+    sys.stdout.write((split[1] if split else text).lstrip())
+    return 0
+
+
 def files_body(argv: list[str]) -> int:
     with open(os.path.join(ROOT, argv[0]), encoding="utf-8") as fh:
         sys.stdout.write(fh.read())
@@ -453,6 +492,9 @@ def main() -> int:
         print(__doc__)
         return 2
     cmd, argv = sys.argv[1], sys.argv[2:]
+
+    if cmd == "pr-body":
+        return pr_body(argv)
 
     # A gh: target is self-describing and overrides the backend choice, so gate.sh and
     # merge.sh work on either kind of target without knowing which they were handed.

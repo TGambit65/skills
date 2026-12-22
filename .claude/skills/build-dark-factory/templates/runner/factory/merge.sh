@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 # The merge. The second of the two decisions made by code rather than by a model.
 #
-#   bash factory/merge.sh <pr-target>        # gh:pr:<n>, or .factory/prs/<id>.md
+#   bash factory/merge.sh <pr-target>            # gh:pr:<n>, or .factory/prs/<id>.md
+#   bash factory/merge.sh <pr-target> --human    # YOU are merging it, not the factory
+#
+# `--human` is how a person merges below autonomy level 3, or accepts a PR the gate `held`.
+# It lifts those two refusals and nothing else: the guard, the validated commit and the
+# base are checked either way. No script in factory/ passes it, and none may.
+#
+# Exit codes: 0 merged; 1 refused, a person has to look; 5 refused and put back to `open`,
+# because the branch or its base moved and it has to be validated again.
 #
 # This script re-checks the structural gates ITSELF before touching a branch. It does not
 # trust that factory/gate.sh already did, and it does not trust the verdict file at all.
@@ -24,8 +32,23 @@
 set -euo pipefail
 
 PR_FILE="${1:?a PR target: gh:pr:<n> or .factory/prs/<id>.md}"
+HUMAN=0
+case "${2:-}" in
+  "")      : ;;
+  --human) HUMAN=1 ;;
+  *) echo "usage: bash factory/merge.sh <pr-target> [--human]"; exit 2 ;;
+esac
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
+
+# shellcheck source=factory/config.sh
+. "$ROOT/factory/config.sh"
+
+if [ "$HUMAN" -eq 0 ] && [ "${FACTORY_AUTONOMY:-0}" -lt 3 ]; then
+  echo "MERGE_REFUSED: FACTORY_AUTONOMY=${FACTORY_AUTONOMY:-0}; below 3 a person merges."
+  echo "  If that is you: bash factory/merge.sh $PR_FILE --human"
+  exit 1
+fi
 
 case "$PR_FILE" in
   gh:*) GH=1; PR_NUM="${PR_FILE##*:}" ;;
@@ -39,9 +62,30 @@ ISSUE="$(read_fm issue)"
 STATE="$(read_fm state)"
 
 [ -n "$BRANCH" ] || { echo "MERGE_REFUSED: no branch on $PR_FILE"; exit 1; }
-[ "$STATE" = "passed" ] || { echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1; }
+case "$STATE" in
+  passed) : ;;
+  held)
+    [ "$HUMAN" -eq 1 ] || {
+      echo "MERGE_REFUSED: $PR_FILE is 'held'. It passed, and the gate left the decision to a"
+      echo "  person; the reason is in the PR record. To accept it:"
+      echo "  bash factory/merge.sh $PR_FILE --human"
+      exit 1; } ;;
+  *) echo "MERGE_REFUSED: state is '$STATE', not 'passed'"; exit 1 ;;
+esac
+
+# Send it back for validation. The caller must not park a PR this put back in the queue,
+# which is what exit code 5 tells it.
+requeue() {
+  if python factory/state.py set "$PR_FILE" state=open >/dev/null 2>&1; then
+    echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it and re-judge the rebased tree"
+    exit 5
+  fi
+  echo "MERGE_REFUSED: could not requeue $PR_FILE - it needs a human"
+  exit 1
+}
 
 if [ "$GH" -eq 1 ]; then
+  [ "$(read_fm ours)" = "yes" ] || { echo "MERGE_REFUSED: $PR_FILE is not the factory's own PR (another repository, or another author's branch)"; exit 1; }
   git fetch --quiet origin main "$BRANCH" || { echo "MERGE_REFUSED: cannot fetch from origin"; exit 1; }
   BASE="origin/main"
   HEAD_REF="origin/$BRANCH"
@@ -53,14 +97,25 @@ else
   HEAD_REF="$BRANCH"
 fi
 
+git rev-parse --verify --quiet "$HEAD_REF^{commit}" >/dev/null \
+  || { echo "MERGE_REFUSED: $HEAD_REF does not exist"; exit 1; }
+
+# THE COMMIT, not the branch. Everything below, the merge included, uses the commit the gate
+# recorded, so a push that lands after the verdict cannot ride in on it.
+VALIDATED_KEY="$(printf '%s' "$PR_FILE" | tr '/.:\\' '----')"
+SHA="$(cat ".factory/validated/$VALIDATED_KEY.sha" 2>/dev/null || true)"
+HEAD_SHA="$(git rev-parse "$HEAD_REF^{commit}")"
+if [ "$SHA" != "$HEAD_SHA" ]; then
+  echo "MERGE_REFUSED: $BRANCH is at $HEAD_SHA, and the commit that was validated is ${SHA:-not recorded}"
+  requeue
+fi
+HEAD_REF="$SHA"
+
 echo "MERGE_START branch=$BRANCH base=$BASE issue=$ISSUE"
 
 # --- re-check, independently -------------------------------------------------
 python factory/guard.py --base "$BASE" --head "$HEAD_REF" \
   || { echo "MERGE_REFUSED: protected-path guard failed on re-check"; exit 1; }
-
-git rev-parse --verify --quiet "$HEAD_REF" >/dev/null \
-  || { echo "MERGE_REFUSED: $HEAD_REF does not exist"; exit 1; }
 
 # The branch must actually contain the base, or the squash silently drops work that
 # landed while this branch was in flight.
@@ -76,12 +131,20 @@ git merge-base --is-ancestor "$BASE" "$HEAD_REF" \
        # is legal for this reason; validate-pr rebases before validating, so the requeued
        # PR is judged on the tree that will actually merge.
        echo "MERGE_REFUSED: $BRANCH is behind $BASE - squashing it now would silently drop whatever landed while it was in flight"
-       if python factory/state.py set "$PR_FILE" state=open >/dev/null 2>&1; then
-         echo "MERGE_REQUEUED: $PR_FILE is back to 'open'; the validator will rebase it and re-judge the rebased tree"
-       else
-         echo "MERGE_REFUSED: could not requeue $PR_FILE - it needs a human"
-       fi
-       exit 1; }
+       requeue; }
+
+# What the merge commit says happened, and only that. It used to list every gate as
+# "green on re-check"; what is re-checked here is the guard, the commit and the base.
+if [ "$HUMAN" -eq 1 ]; then
+  WHO="Merged by a person with factory/merge.sh --human."
+else
+  WHO="Merged by factory/merge.sh at autonomy level $FACTORY_AUTONOMY. No human read this diff."
+fi
+MERGE_BODY="Branch: $BRANCH
+Issue: $ISSUE
+Validated commit: $SHA
+The gate passed on that commit. The protected-path guard was run again at merge.
+$WHO"
 
 # --- merge -------------------------------------------------------------------
 if [ "$GH" -eq 1 ]; then
@@ -144,11 +207,9 @@ if [ "$GH" -eq 1 ]; then
   # landed is read back below all the same.
   TITLE="$(read_fm title)"
   gh pr merge "$PR_NUM" --squash --delete-branch \
+    --match-head-commit "$SHA" \
     --subject "${TITLE:-factory: $ISSUE}" \
-    --body "Merged by factory/merge.sh from $BRANCH.
-Issue: $ISSUE
-Gates: contract, ratchet, mutations, e2e, guard -- all green on re-check.
-No human read this diff." \
+    --body "$MERGE_BODY" \
     || { echo "MERGE_REFUSED: gh pr merge failed - leaving for a human"; exit 1; }
 
   # Bring the local checkout back in line. Without this the next branch is cut from a
@@ -197,7 +258,7 @@ else
       BLOCKERS="$BLOCKERS $f(untracked)"
     fi
   done <<EOF
-$(git diff --name-only "$BASE...$BRANCH" 2>/dev/null || true)
+$(git -c core.quotepath=off diff --name-only --no-renames "$BASE...$SHA" 2>/dev/null || true)
 EOF
   if [ -n "${BLOCKERS// /}" ]; then
     echo "MERGE_REFUSED: the working tree has uncommitted changes to file(s) this branch also changed: $BLOCKERS"
@@ -208,7 +269,7 @@ EOF
   fi
 
   git checkout -q "$BASE" || { echo "MERGE_REFUSED: could not check out $BASE - the working tree is not in a state a merge can run from"; exit 1; }
-  if ! git merge --squash "$BRANCH"; then
+  if ! git merge --squash "$SHA"; then
     git merge --abort 2>/dev/null || true
     echo "MERGE_REFUSED: squash produced conflicts - leaving for a human"
     exit 1
@@ -216,10 +277,7 @@ EOF
   TITLE="$(read_fm title)"
   git commit -q -m "${TITLE:-factory: $ISSUE}
 
-Merged by factory/merge.sh from $BRANCH.
-Issue: $ISSUE
-Gates: contract, ratchet, mutations, e2e, guard -- all green on re-check.
-No human read this diff."
+$MERGE_BODY"
   git branch -q -D "$BRANCH" 2>/dev/null || true
   MERGED_SHA="$(git rev-parse --short HEAD)"
 fi

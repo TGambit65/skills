@@ -37,12 +37,16 @@ PROTECTED = [
     ".factory/locks/*",
     # The holdout: the assertions the builder does not get to weaken.
     ".factory/holdout/*",
+    # The gate's record of which commit it approved. Never part of a branch.
+    ".factory/validated/*",
     # The machinery, including this file. factory/* being on its own list is what stops
     # a PR supplying the guard that judges it.
     "factory/*",
-    # The deliberate-defect set. A builder that can edit the mutations can pass them.
-    # ADD YOUR PATH if you build one.
-    "harness/mutations/*",
+    # The validation harness, all of it: the gate script, the end-to-end path and the
+    # deliberate-defect set. A builder that can edit its own judge can make any claim true.
+    # New coverage goes in the project's own tests; a harness change is a human commit.
+    # CHANGE THE PATH if FACTORY_VALIDATE_CMD points somewhere else.
+    "harness/*",
     # Secrets. Being unable to EDIT one does not stop `git add -A` from publishing one
     # that appears for the first time - see the pre-flight in run-workflow.sh.
     ".env", ".env.*", "*.local", "*credential*", "*secret*",
@@ -91,6 +95,42 @@ def git(*args: str) -> tuple[int, str]:
     return p.returncode, p.stdout.strip()
 
 
+def git_z(*args: str) -> tuple[int, list[str]]:
+    """Run a git command that was given `-z` and split its output on NUL.
+
+    NUL-separated because it is the only form in which git prints a path exactly as it is.
+    Without it, a name holding a space, a quote or a non-ASCII letter arrives quoted and
+    matches no pattern below.
+    """
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+    out = p.stdout.decode("utf-8", "surrogateescape")
+    return p.returncode, [part for part in out.split("\0") if part]
+
+
+def diff_stat(rng: str) -> tuple[int, dict[str, int]]:
+    """{path: lines changed}, with a renamed file counted once, under its new name.
+
+    Rename detection is right HERE and wrong in the protected check: a renamed file is one
+    file of work, but both of its paths were touched.
+    """
+    p = subprocess.run(["git", "diff", "--numstat", "-M", "-z", rng], cwd=ROOT,
+                       capture_output=True)
+    fields = p.stdout.decode("utf-8", "surrogateescape").split("\0")
+    out: dict[str, int] = {}
+    i = 0
+    while i < len(fields):
+        parts = fields[i].split("\t")
+        i += 1
+        if len(parts) != 3:
+            continue
+        added, removed, path = parts
+        if not path:                                # a rename: old and new names follow
+            path = fields[i + 1]
+            i += 2
+        out[path] = (int(added) + int(removed)) if added.isdigit() and removed.isdigit() else 0
+    return p.returncode, out
+
+
 def base_ref(explicit: str | None) -> str | None:
     if explicit:
         return explicit
@@ -102,8 +142,11 @@ def base_ref(explicit: str | None) -> str | None:
 
 
 def matches(path: str, patterns: list[str]) -> bool:
-    p = path.replace("\\", "/")
-    return any(fnmatch.fnmatch(p, pat) or fnmatch.fnmatch(os.path.basename(p), pat)
+    # Lowercased on both sides: on a case-insensitive disk (macOS, Windows) `Factory/x`
+    # and `factory/x` are the same file.
+    p = path.replace("\\", "/").lower()
+    return any(fnmatch.fnmatch(p, pat.lower())
+               or fnmatch.fnmatch(p.rsplit("/", 1)[-1], pat.lower())
                for pat in patterns)
 
 
@@ -126,11 +169,16 @@ def main() -> int:
     # `main...HEAD` compares against the MERGE BASE: what this branch actually changed.
     rng = f"{base}...{head}" if head else f"{base}...HEAD"
 
-    rc, out = git("diff", "--name-only", rng)
+    # `--no-renames`: every path that was touched, a moved file's old one included.
+    rc, changed = git_z("diff", "--name-only", "--no-renames", "-z", rng)
     if rc != 0:
         print(f"GUARD_ERROR: git diff {rng} failed. Failing closed.")
         return 2
-    changed = [f for f in out.splitlines() if f.strip()]
+    rc, stat = diff_stat(rng)
+    if rc != 0:
+        print(f"GUARD_ERROR: git diff --numstat {rng} failed. Failing closed.")
+        return 2
+    scoped = list(stat)
 
     # A three-dot diff only sees COMMITTED work. In the workflow the guard runs after the
     # commit step so that is the whole story, but anything run by hand on a dirty tree
@@ -143,27 +191,19 @@ def main() -> int:
         # any file-count scope cap, and had none of its contents checked against the
         # protected list or the banned categories individually. Found by pointing the new
         # scope leash at thirteen new files in a new folder and watching it report one.
-        rc, dirty = git("status", "--porcelain", "--untracked-files=all")
+        rc, dirty = git_z("status", "--porcelain", "-z", "--no-renames",
+                          "--untracked-files=all")
         if rc != 0:
             print("GUARD_ERROR: git status failed. Failing closed.")
             return 2
-        for row in dirty.splitlines():
-            # porcelain is exactly two status columns, then the path. Slicing 3 eats the
-            # first character of the filename when the second column is blank.
-            path = row[2:].lstrip().strip('"')
-            if " -> " in path:                      # a rename: check the destination
-                path = path.split(" -> ", 1)[1]
-            if path and path not in changed:
+        for row in dirty:
+            path = row[3:]                          # two status columns, a space, the path
+            if path not in changed:
                 changed.append(path)
+            if path not in scoped:
+                scoped.append(path)
 
-    rc, stat = git("diff", "--numstat", rng)
-    lines = 0
-    if rc == 0:
-        for row in stat.splitlines():
-            parts = row.split("\t")
-            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-                if not matches(parts[2], SIZE_EXEMPT):
-                    lines += int(parts[0]) + int(parts[1])
+    lines = sum(n for path, n in stat.items() if not matches(path, SIZE_EXEMPT))
 
     print(f"GUARD_START range={rng} files={len(changed)} lines={lines}")
 
@@ -188,7 +228,7 @@ def main() -> int:
               "than a code bug -- escalate to needs-human.")
         return 1
 
-    scoped = [f for f in changed if not matches(f, SIZE_EXEMPT)]
+    scoped = [f for f in scoped if not matches(f, SIZE_EXEMPT)]
     if FILE_CAP and len(scoped) > FILE_CAP:
         print(f"SCOPE_VIOLATION: {len(scoped)} files changed, cap is {FILE_CAP}. "
               "A node that can edit outside its own scope will grow the PR and introduce "
