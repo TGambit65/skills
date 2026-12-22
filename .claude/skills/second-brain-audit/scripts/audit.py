@@ -44,6 +44,10 @@ HEURISTICS (exactly what is counted, so a reader can predict a zero)
    A heading that starts exactly `## Current State` is exempt.
 4. DATING. Share of bullets on non-journal pages that carry a YYYY-MM-DD or
    "Mon D" date.
+NOT READ: files a memory tool manages (a folder holding `.agent-memory/`, plus the
+MEMORY.md and memory/ beside it) and this skill's own findings file. The report
+counts the managed ones.
+
 5. NEAR-MISS SUBJECTS. Page-named subjects whose names are >= 86% similar
    (difflib ratio). Reported only, never merged.
 
@@ -64,7 +68,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 if hasattr(sys.stdout, "buffer"):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
@@ -216,12 +220,30 @@ def iter_lines(text: str):
             yield i, line
 
 
+def is_managed(p: Path, seen: dict[Path, bool]) -> bool:
+    """True when an Agent Memory folder owns this file: `.agent-memory/`, and the
+    `MEMORY.md` and `memory/` beside it. That tool hides any record edited by hand, so
+    its files are not this skill's to correct. Folders above the notes count too."""
+    for d in p.parents:
+        if d not in seen:
+            seen[d] = (d / ".agent-memory").is_dir()
+        if seen[d]:
+            first = p.relative_to(d).parts[0]
+            if first in ("memory", ".agent-memory") or p == d / "MEMORY.md":
+                return True
+    return False
+
+
 def scan(root: Path, extra: list[str]):
     # The skill's own report (phase 8) quotes stale claims verbatim, so a later run
     # would read them as live values and contradict itself. Skip it by name.
     """Read every markdown note under root and collect the raw material every heuristic needs."""
-    files = sorted(p for p in root.rglob("*.md")
+    found = sorted(p for p in root.rglob("*.md")
                    if ".git" not in p.parts and not p.name.startswith("second-brain-audit"))
+    owner: dict[Path, bool] = {}
+    managed = [p for p in found if is_managed(p, owner)]
+    skip = set(managed)
+    files = [p for p in found if p not in skip]
 
     # Pass 1: the subject vocabulary, taken from the names of per-subject pages.
     vocab: dict[str, str] = {}
@@ -344,7 +366,7 @@ def scan(root: Path, extra: list[str]):
 
     return (files, subjects, bullets, dated, durable_bullets, durable_dated,
             finished_open, schema_pages, words, vocab, money_seen, journal_files,
-            kv_seen)
+            kv_seen, managed)
 
 
 def key_conflicts(kv_seen: dict) -> list[dict]:
@@ -455,7 +477,7 @@ def main() -> int:
         return 2
 
     (files, subjects, bullets, dated, dur_b, dur_d,
-     fin_open, schema, words, vocab, money_seen, journals, kv_seen) = scan(root, a.subject)
+     fin_open, schema, words, vocab, money_seen, journals, kv_seen, managed) = scan(root, a.subject)
     conts = contradictions(subjects, min_files=1 if len(files) <= 2 else 2)
     kconf = key_conflicts(kv_seen)
     always = [s.replace("\\", "/").lower().lstrip("./") for s in a.always_loaded]
@@ -477,6 +499,10 @@ def main() -> int:
     # Names that point at no scanned file. Computed before the JSON branch so a JSON
     # consumer can tell "always-loaded file has no conflicts" from "never looked at it".
     unmatched = [al for al in always if not any(f == al or f.endswith("/" + al) for f in rels)]
+    managed_rels = [str(p.relative_to(root)).replace("\\", "/") for p in managed]
+    managed_always = [al for al in unmatched
+                      if any(f.lower() == al or f.lower().endswith("/" + al) for f in managed_rels)]
+    unmatched = [al for al in unmatched if al not in managed_always]
 
     if a.json:
         print(json.dumps({
@@ -488,11 +514,17 @@ def main() -> int:
             "key_conflicts_in_always_loaded": len(hot_keys),
             "finished_but_open": len(fin_open), "schema_pages": len(schema),
             "always_loaded_unmatched": unmatched,
+            "managed_files_skipped": len(managed_rels),
+            "always_loaded_managed": managed_always,
             "coverage_warnings": (
                 [{"code": "always_loaded_unmatched", "names": unmatched,
                   "meaning": "these --always-loaded names matched no scanned file, so the "
                              "*_in_always_loaded counts do not cover them"}]
-                if unmatched else []),
+                if unmatched else []) + (
+                [{"code": "managed_files_skipped", "names": managed_rels[:25],
+                  "meaning": "a memory tool (Agent Memory) manages these files, so they were not "
+                             "read and no count covers them; correct them through that tool"}]
+                if managed_rels else []),
             "detail": [dict({k: c[k] for k in ("subject", "kind", "values")},
                             files=sorted({h["file"] for h in c["hits"]})) for c in conts[:25]],
             "key_conflict_detail": [
@@ -598,6 +630,12 @@ def main() -> int:
         blind.append(f"{which} matched a file under the notes\n"
                      "    folder, so the ALWAYS LOADED marks above are absent for them. Check\n"
                      "    the spelling, or pass the path relative to the notes folder.")
+    if managed_rels:
+        extra = (f" That includes {', '.join(managed_always)}, which\n    your agent loads every session: read it "
+                 "in phase 2." if managed_always else "")
+        blind.append(f"{len(managed_rels)} file(s) belong to a memory tool (Agent Memory) and were not\n"
+                     f"    read.{extra} Correct them through that tool: it hides records\n"
+                     "    edited by hand.")
     if blind:
         print(f"\n{'-' * W}\n  COVERAGE WARNING: a low count above may mean 'not visible',\n"
               f"  not 'not present'.\n{'-' * W}")

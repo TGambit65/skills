@@ -178,7 +178,7 @@ AlexBrain/Memory/drafts/{active,sent,expired}/
   ```
 
   `allowedTools` only auto-approves and does not restrict. `env` replaces the subprocess environment, so always spread `process.env`. `settingSources` defaults to all sources when omitted.
-- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It skips if the same session was flushed under 60 seconds ago, tracked in `.claude/data/state/flush-state.json`. It deletes its temp file when done.
+- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It records how far into each session's transcript it has flushed in `.claude/data/state/flush-state.json`, updates that position only after the bullets are written, and starts the next flush there. If nothing was added since, it skips. A time limit is not enough: it would drop what was said between a pre-compaction flush and a session end seconds later. It deletes its temp file when done.
 - Read the answer from the final message: `m.type === "result"`, then `m.subtype === "success"` gives `m.result` and `m.total_cost_usd`. Other subtypes (`error_max_turns`, `error_during_execution`, `error_max_budget_usd`) carry `m.errors`.
 - **Long prompts go over stdin.** Windows limits argv to about 32K characters. Pass an async iterable to `prompt` for anything built from integration data:
 
@@ -369,10 +369,10 @@ Search is the backup for the larger body of notes: daily logs, older pages, and 
 ### Heartbeat flow
 
 1. **Gather.** TypeScript calls each enabled integration. One failing integration is logged and skipped, and does not end the run.
-2. **Diff state.** `buildSnapshot(gmailData, slackData, githubData, calendarData, linearData)` produces a hashable snapshot, and `diffSnapshot(current, previous)` computes the delta: new emails, newly overdue tasks, newly unread Slack messages, newly requested reviews. This is the `build_snapshot` / `diff_snapshot` pattern, and these are named deliverables. Persist to `.claude/data/state/heartbeat-state.json` via `saveState()`. Without this, every 30-minute run re-surfaces the same items and the heartbeat is unusable. If the delta is empty, log `HEARTBEAT_OK` and stop without calling Claude.
-3. **Pre-flight guardrail.** Required, built here in `guardrail.ts`, specified in Phase 8. A no-tools call over the sanitized delta returns `{ "verdict": "pass" | "fail" | "suspicious" }`. `fail` aborts the run and logs the blocked content. `suspicious` proceeds with a warning in the daily log. Unparseable output retries once, then aborts.
+2. **Diff state.** `buildSnapshot(gmailData, slackData, githubData, calendarData, linearData)` produces a hashable snapshot, and `diffSnapshot(current, previous)` computes the delta: new emails, newly overdue tasks, newly unread Slack messages, newly requested reviews. This is the `build_snapshot` / `diff_snapshot` pattern, and these are named deliverables. State lives in `.claude/data/state/heartbeat-state.json`, written by `saveState()` in step 5 and not here. Without this, every 30-minute run re-surfaces the same items and the heartbeat is unusable. If the delta is empty, log `HEARTBEAT_OK` and stop without calling Claude.
+3. **Pre-flight guardrail.** Required, built here in `guardrail.ts`, specified in Phase 8. A no-tools call over the sanitized delta returns `{ "verdict": "pass" | "fail" | "suspicious", "blocked": [item ids] }`. `fail` aborts the run, logs the blocked items, tells Alex, and saves only those items to the state as quarantined, so the rest of the batch is picked up by the next run. If `blocked` is empty or names an unknown id, check the items one at a time. `suspicious` proceeds with a warning in the daily log. Unparseable output retries once, then aborts.
 4. **Reason.** Main SDK call with tools.
-5. **Notify.** Slack DM to Alex's user ID only, or `node-notifier` when running on Windows. Commit state only after this succeeds.
+5. **Notify.** Slack DM to Alex's user ID only, or `node-notifier` when running on Windows. Save the state only after this succeeds, so a failed alert is raised again next run. The only other save is the quarantine in step 3.
 
 ### Main heartbeat call
 
@@ -547,10 +547,10 @@ Pair the wrapper with a `TRUST_BOUNDARY_INSTRUCTION` constant in every system pr
 Wired into the Phase 6 flow between state diffing and the main call. It uses the Phase 2 pure-reasoning options (`tools: []`, `settingSources: []`, `CLAUDE_INVOKED_BY=guardrail`) and validates the answer with `zod`:
 
 ```ts
-const Verdict = z.object({ verdict: z.enum(["pass", "fail", "suspicious"]), reason: z.string().optional() });
+const Verdict = z.object({ verdict: z.enum(["pass", "fail", "suspicious"]), blocked: z.array(z.string()).default([]), reason: z.string().optional() });
 ```
 
-`fail` aborts and logs. `suspicious` proceeds with a warning in the daily log. `pass` continues. This is the only semantic check in the stack. Everything else is pattern-based.
+`fail` aborts, logs, and quarantines only the items in `blocked` (Phase 6, step 3). `suspicious` proceeds with a warning in the daily log. `pass` continues. This is the only semantic check in the stack. Everything else is pattern-based.
 
 ### 4. Command guardrails: `DANGEROUS_BASH_PATTERNS` and `command-guard.ts`
 
@@ -638,7 +638,7 @@ Required for Local + VPS. Daily logs are written concurrently by the heartbeat, 
   Memory/daily/*.md merge=concat-both
   ```
 
-- **Driver script `.claude/scripts/git-merge-concat.ts`:** takes ancestor, local, and remote paths (`%O %A %B`), uses remote as the base, appends any lines local added that are not already present, writes the result to `%A`, and exits 0.
+- **Driver script `.claude/scripts/git-merge-concat.ts`:** takes ancestor, local, and remote paths (`%O %A %B`), uses remote as the base, appends the lines a diff from ancestor to local adds, writes the result to `%A`, and exits 0. Do not skip a line because remote already has the same text: two machines can log identical lines for two different events.
 - **Register on each machine, from inside `AlexBrain/`.** Git runs drivers from the vault root and cannot read this setting from the repo, so use an absolute path:
 
   ```bash
