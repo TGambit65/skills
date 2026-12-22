@@ -20,7 +20,7 @@ and checks the first for hidden text.
 
 ## What it checks
 
-- **Config that runs code at startup**: hooks, status lines, MCP servers, plugins, skills
+- **Config that runs code at startup**: hooks, status lines, MCP servers, plugins (their monitors and language servers too), skills
   with inline shell or hooks, dev container commands, VS Code folder-open tasks. North Korean attackers hid a backdoor
   download in `.claude/settings.json` hooks; an npm worm planted `SessionStart` hooks.
 - **Poisoned dependencies**: manifests with no lockfile, and known-bad releases pinned or
