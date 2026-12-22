@@ -16,7 +16,8 @@ when the user asks for it (SKILL.md, Basic or full).
 ## Setup
 
 - A key from https://openrouter.ai/settings/keys in `OPENROUTER_API_KEY`, or one line `OPENROUTER_API_KEY=...` in
-  `~/.config/edit-video/.env` (`%APPDATA%\edit-video\.env` on Windows). Not in the skill folder, which an update
+  `~/.config/edit-video/.env` (`$XDG_CONFIG_HOME/edit-video/.env` if that variable is set, `%APPDATA%\edit-video\.env` on
+  Windows). Not in the skill folder, which an update
   replaces; a key already in `scripts/.env` still works.
 - `openrouter.py <ws> enable` turns full on for that workspace and prints the model for each step. Swap any of them
   with `--transcribe`, `--review`, `--voice` or `--images a,b,c`; `openrouter.py models image|video|speech|transcription`

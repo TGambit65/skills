@@ -96,7 +96,7 @@ to a file, `paste --file` it, and delete the file.
 | `FOCUS_LOST_MIDSEND` | Focus moved while a long `type` was still going out | The message says how many characters landed. Screenshot before retrying: re-sending the whole string duplicates the part that arrived. Prefer `paste` |
 | `CLIPBOARD_MISMATCH` | Clipboard write failed | Retry. Nothing was pasted |
 | `SEND_FAILED` | The operating system refused the input, so nothing (or only part of it) was sent | On macOS grant Accessibility to the host app; on Windows the target may be running as administrator. Screenshot before retrying |
-| `BAD_KEY` | The key name is not one this platform knows | The message lists the names. Nothing was sent |
+| `BAD_KEY` | The key name is not one this platform knows | The message lists the names. On Linux the keys it does know may have been sent already: screenshot before retrying |
 | `CLIPBOARD_NOT_RESTORED` | The clipboard held a picture, files, or nothing before `paste` | A copied picture is gone. Tell the user so they can copy it again |
 | Garbled typed text | `type` used for special characters | Use `paste` |
 | Screenshot is one flat colour | On macOS, Screen Recording not granted | `doctor` says so. Grant it to the terminal app, not to python |

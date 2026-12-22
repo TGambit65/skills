@@ -178,7 +178,7 @@ AlexBrain/Memory/drafts/{active,sent,expired}/
   ```
 
   `allowedTools` only auto-approves and does not restrict. `env` replaces the subprocess environment, so always spread `process.env`. `settingSources` defaults to all sources when omitted.
-- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It records how far into each session's transcript it has flushed in `.claude/data/state/flush-state.json`, updates that position only after the bullets are written, and starts the next flush there. If nothing was added since, it skips. A time limit is not enough: it would drop what was said between a pre-compaction flush and a session end seconds later. It deletes its temp file when done.
+- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It records how far into each session's transcript it has flushed in `.claude/data/state/flush-state.json`, updates that position only after the bullets are written or the answer was `FLUSH_OK`, and starts the next flush there. If nothing was added since, it skips. A time limit is not enough: it would drop what was said between a pre-compaction flush and a session end seconds later. It deletes its temp file when done.
 - Read the answer from the final message: `m.type === "result"`, then `m.subtype === "success"` gives `m.result` and `m.total_cost_usd`. Other subtypes (`error_max_turns`, `error_during_execution`, `error_max_budget_usd`) carry `m.errors`.
 - **Long prompts go over stdin.** Windows limits argv to about 32K characters. Pass an async iterable to `prompt` for anything built from integration data:
 

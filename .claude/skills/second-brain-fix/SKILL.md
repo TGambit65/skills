@@ -14,7 +14,9 @@ below is one of those two moves.
 ## This skill writes in bulk. Settle backups before it does.
 
 Nothing is written until this is settled. Resolve the findings path (next section) to learn
-where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
+where the notes live. List the files there that a tool manages ("Skip memory that a tool manages"
+below): they stay out of every `git add` and commit here. Then, in that folder, run
+`git rev-parse --show-toplevel`.
 
 - **Already in git**, either its own repo or tracked by a parent one. A repo that merely
   *contains* the folder is not a backup: check that the notes themselves are tracked
@@ -23,8 +25,9 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   `git ls-files --others --ignored --exclude-standard -- <notes-folder>` (ignored, which the
   first command hides, even inside a tracked folder) list no file a batch could edit; an
   ignored app cache such as `.obsidian/` is fine, an ignored note is not). If they are tracked,
-  commit anything outstanding so the baseline holds it (never stash: that hides the newest facts
-  from the batches), then `git checkout -b second-brain-fix`, and commit after every batch. Say which repo you are in
+  commit what is outstanding in the notes folder so the baseline holds it
+  (`git commit -- <notes-folder>`, with `':(exclude)<path>'` for each file a tool manages; leave the rest of the
+  repo's changes alone, and never stash: that hides the newest facts from the batches), then `git checkout -b second-brain-fix`, and commit after every batch. Say which repo you are in
   and what the branch covers. If some or all of the notes are untracked or ignored, the
   branch gives no rollback for them: offer to add and commit them as the baseline
   (`git add -- <untracked notes>`, and `git add -f -- <ignored notes>`, because a plain
@@ -38,7 +41,7 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   > here first? It stays on your machine, nothing gets pushed anywhere, and every batch becomes
   > a checkpoint you can roll back to.
 
-  If they agree: `git init`, `git add -A`, one baseline commit, then the branch. Never add a
+  If they agree: `git init`, `git add -A` (with `-- . ':(exclude)<path>'` for each file a tool manages), one baseline commit, then the branch. Never add a
   remote and never push.
 
   If they decline, ask once more and take the answer:

@@ -23,7 +23,8 @@ Fast browser automation CLI for AI agents. Chrome/Chromium via CDP with accessib
 Use the globally installed binary, pinned to one version:
 `npm i -g agent-browser@0.45.1 && agent-browser install`, then `agent-browser …`. Ask the user before installing.
 0.45.1 is the version this stub was last checked against; if `agent-browser --version` prints another one, say so
-and carry on with it only if the user agrees. Never install the floating `latest` tag.
+and carry on with it only if the user agrees and `agent-browser skills get core` works in it (older versions have no
+`skills` command; offer the pinned one instead). Never install the floating `latest` tag.
 
 If `agent-browser` is not on `PATH`, **do not silently fall back to `npx agent-browser`** - that downloads and
 executes whatever version is currently published, unpinned, with the user's credentials. Tell the user it is

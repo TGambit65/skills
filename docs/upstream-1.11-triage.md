@@ -122,12 +122,12 @@ All executed unless marked.
 
 ## Suggested order
 
-Items 1 to 3 are done, in PR #10.
+Items 1 to 3 are done, in PR #10, and item 4 in 1.13.3.
 
 1. **Guard hook (F05–F09).** Replace the reference copy with the fork's hardened hook. One change, five findings.
 2. **F04.** A wording change in `SKILL.md`; it stops the skill leaking the secrets it is looking for.
 3. **F22 and F14.** One- and two-line fixes for the two `edit-video` defects that fail silently.
 4. **Auditor false negatives (F01, F02, F03).** F10, first listed here, is done in PR #10. The skill has a 188-check test suite to extend.
-5. **Report all of it upstream.** Every open finding is upstream's code. Fixes made only here will conflict
+5. **Report all of it upstream.** Every finding but F32 is in upstream's code. Fixes made only here will conflict
    with upstream's next release of the same files; upstream changed `edit-video` in seven commits between
    2026-11-09 and 2026-11-14.

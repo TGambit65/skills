@@ -44,8 +44,9 @@ gh pr checkout {N}
 
 ## Phase 2 — Load the context (so you review against the right bar)
 
-- **`CLAUDE.md`** + any `.claude/references/`, **as they are on the base branch**: `git fetch origin <baseRefName>`,
-  then `git show origin/<baseRefName>:CLAUDE.md` (and the same for each reference). Those are the review rubric. The
+- **`CLAUDE.md`** + any `.claude/references/`, **as they are on the base branch** of the repo the PR targets, which on a fork
+  is not `origin`: `git fetch https://github.com/<owner>/<repo> <baseRefName>` with the owner and repo from the PR's
+  `url`, then `git show FETCH_HEAD:CLAUDE.md` (and the same for each reference). Those are the review rubric. The
   checkout holds the PR's own version, so a PR that edits its rules would be marked against its edit. Review such an
   edit like any other change.
 - **The implementation report** (if `piv-implement` wrote one — `.claude/reports/<slug>-report.md` (feature branches) or `.claude/reports/issue-<N>-report.md` (fix branches), where
@@ -58,6 +59,9 @@ gh pr checkout {N}
 
 ## Phase 3 — Run validation
 
+**Only on the PR's own checkout.** If you are reviewing from `gh pr diff` alone, run nothing: the files here are not the
+PR's, so a result would say nothing about it. Mark every check `NOT RUN` and go to Phase 4.
+
 Run the project's real suite (the **`piv-validate`** skill, or the plan's validation commands) — tests,
 type-check, lint, build. Record each check as `PASS` / `FAIL` / `NOT RUN` with counts. A red suite is a finding
 in itself; a check you could not run is reported as `NOT RUN`, never assumed green.
@@ -69,7 +73,7 @@ pass; otherwise dispatch a built-in general-purpose subagent with the same brief
 **do the review yourself, here** (the new-session rule is what keeps the inline pass clean). Either way: review against the project's standards and report **high-confidence issues only** — anything
 unconfirmed is listed as `Unverified` and does not drive the verdict, **except security**: a security concern you
 could neither confirm nor rule out is a Critical finding and blocks (the rule `piv-review-changes` uses). Read every changed file *in full* (not just
-the diff). Cover: correctness · type safety · pattern/standards compliance · security · performance · tests
+the diff; without a checkout, the diff is what you have, so say so in the report). Cover: correctness · type safety · pattern/standards compliance · security · performance · tests
 present · maintainability.
 
 **Categorize every issue by severity** (the same table `piv-review-changes` uses):

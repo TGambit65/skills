@@ -53,9 +53,10 @@ Agree on this before planning a single feature. Pick the one that fits:
   and for how long.
 - **A tool for yourself:** the test is whether you still use it two weeks from now.
 
-Then prove you can measure it: write the query against the real schema and run it (production data for an existing
-app, test data for a new one). If the data isn't there (no table, column or event), recording it becomes the first
-task of the release.
+Then prove you can measure it. For a number or an A/B test: write the query against the real schema and run it
+(production data for an existing app, test data for a new one). If the data isn't there (no table, column or event),
+recording it becomes the first task of the release. A tool for yourself needs no query: agree on the date you'll look
+back and what counts as "still using it", and write both down.
 
 **Production data: read-only, and only what the measure needs.** Ask before the first query, and name the database. Use
 a read-only account or a replica; with neither, give the user the query to run instead. Ask for totals, shares and
