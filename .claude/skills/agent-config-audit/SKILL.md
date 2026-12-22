@@ -140,25 +140,30 @@ to an already-trusted repo ran on the next launch with no new prompt. Show what 
 in the agent config and who changed it:
 
 ```bash
-git log --stat --format='%h %an %ad %s' -- .claude .mcp.json .codex .cursor .vscode .gemini AGENTS.md CLAUDE.md
+git log --stat --format='%h %an %ad' -- .claude .mcp.json .codex .cursor .vscode .gemini AGENTS.md CLAUDE.md
 git diff --stat HEAD@{1} -- .claude .mcp.json .codex .cursor .vscode AGENTS.md CLAUDE.md   # since the last pull
 git ls-files | grep settings.local.json   # should print nothing
 ```
 
-These show who changed which file and when, and print no file contents. Never add `-p`,
-and never run a plain `git diff` or `git show` on these paths: a patch prints every
-value ever committed there, including secrets that were removed since, into this
-conversation, and conversations are stored. To see what a change did, check that commit
-out into a temporary worktree and scan it, so the values stay redacted:
+These show who changed which file and when, and print neither file contents nor commit
+messages, since either can hold a pasted secret. Never add `-p` or `%s`, and never run a
+plain `git diff` or `git show` on these paths: a patch prints every value ever committed
+there, including secrets that were removed since, into this conversation, and
+conversations are stored. To see what a change did, scan that commit, so the values stay
+redacted:
 
 ```bash
-git worktree add --detach ../agent-audit-tmp <commit>
-python <skill>/scripts/agent_config_audit.py ../agent-audit-tmp
-git worktree remove ../agent-audit-tmp
+python <skill>/scripts/scan_commit.py <repo> <commit>
 ```
 
-The classic sign is a config change inside a commit whose message is about something
-else, or from an author who does not normally touch tooling.
+It copies the commit's files into a temporary folder, scans them and deletes the folder.
+Use it instead of `git worktree add` or `git checkout`: those run the repo's own checkout
+hooks and filters, which breaks the rule above about never running anything found. If it
+says `commit not scanned`, report that; do not fall back to a checkout.
+
+The classic sign is a config change from an author who does not normally touch tooling, or
+inside a commit whose message is about something else. For the second, give the user the
+commit ids and let them read the messages in their own terminal.
 
 ## Step 5: report
 

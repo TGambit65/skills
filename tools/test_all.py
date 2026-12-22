@@ -28,6 +28,7 @@ CHECKS = [
     ("drive-screen screenctl", SK / "drive-screen", [sys.executable, "scripts/_test_screenctl.py"]),
     ("edit-video captions and finalize", SK / "edit-video", [sys.executable, "scripts/_test_edit_video.py"]),
     ("agent-config-audit scanner", SK / "agent-config-audit", [sys.executable, "scripts/_test_agent_config_audit.py"]),
+    ("agent-config-audit commit scan", SK / "agent-config-audit", [sys.executable, "scripts/_test_scan_commit.py"]),
     ("dark-factory audit runner", SK / "build-dark-factory", [sys.executable, "scripts/_test_audit_runner.py"]),
     ("dark-factory doctor", SK / "build-dark-factory", [sys.executable, "scripts/_test_factory_doctor.py"]),
     ("dark-factory runner (slow)", SK / "build-dark-factory", [sys.executable, "scripts/_test_runner.py"]),

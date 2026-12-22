@@ -51,8 +51,12 @@ publish credentials.
 - Deny the agent's file tools access to credentials in `~/.claude/settings.json`:
 
   ```json
-  { "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] } }
+  { "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(!.env.example)", "Read(./secrets/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] } }
   ```
+
+  `Read(!.env.example)` keeps the committed template readable. It must come after the
+  `.env` rules and sit in the same settings file, because a `!` entry only carves out of
+  rules listed before it there. Leave it out if your template holds real values.
 
 - Keep secrets out of the session entirely. Put them in an .env file the agent never
   opens, and have the agent load them from the environment in code
@@ -63,21 +67,27 @@ publish credentials.
   `.key`, `.aws`, `.netrc`, `.npmrc`, dumping the process environment, credential CLIs
   such as `gh auth token`) and irreversible mass deletes (`rm -rf` in any spelling,
   `find -delete`, `git clean -f`, `git reset --hard`, `git push --force`), and allows a
-  committed `.env.example`. It fails closed: if the hook itself crashes, the call is
-  blocked. It is a deny-list, so treat it as a strong speed bump, not a guarantee; its
-  header lists what it cannot catch. Copy it to `.claude/hooks/pre_tool_use_secrets.py`
-  and register it:
+  committed `.env.example`. It is a deny-list, so treat it as a strong speed bump, not a
+  guarantee; its header lists what it cannot catch. Copy it to
+  `.claude/hooks/pre_tool_use_secrets.py` and register it:
 
   ```json
   { "hooks": { "PreToolUse": [ { "matcher": "Read|Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Grep|Glob",
-    "hooks": [ { "type": "command", "command": "uv run ${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_tool_use_secrets.py", "timeout": 15 } ] } ] } }
+    "hooks": [ { "type": "command", "command": "uv run \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre_tool_use_secrets.py\"", "timeout": 15, "onFailure": "block" } ] } ] } }
   ```
+
+  If the script itself crashes, it blocks the call. `"onFailure": "block"` does the same
+  when the script never gets to run or finish: `uv` is missing, the path is wrong, or the
+  timeout is reached. That field needs Claude Code 2.1.295 or later; on older versions
+  those failures let the call through, so keep the deny rules above as well. While the
+  hook cannot start, every matched tool call is refused. To recover, install `uv` or
+  correct the path in `.claude/settings.json`, or remove the entry there until it is fixed.
 
   An earlier, weaker version of this hook was tested on Claude Code 2.1.330 on Windows
   (2026-11-21): asked to read the env file, the agent was blocked and did not try to work
   around it; asked to call an API with the key, it wrote code that loads it from the
   environment. The version shipped here has not been re-run in a live session. It is
-  covered by a regression corpus of 403 allow/block cases, which lives beside the
+  covered by a regression corpus of 423 allow/block cases, which lives beside the
   original in the repository's `hooks/` folder (`_test_hooks.py`, with `README.md`) and
   is not shipped with this skill.
 - Lock out bypass mode: `{ "permissions": { "disableBypassPermissionsMode": "disable" } }`.
