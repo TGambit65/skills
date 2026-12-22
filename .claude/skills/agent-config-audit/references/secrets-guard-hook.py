@@ -330,7 +330,25 @@ LAUNCHERS = {
     "command": ("", 0), "nohup": ("", 0), "setsid": ("", 0), "chroot": ("", 1), "watch": ("nq --interval", 0),
     "flock": ("wE --timeout --wait --conflict-exit-code", 1), "strace": ("abeoOpPsSuEX", 0), "ltrace": ("abelnopsuF", 0),
     "caffeinate": ("tw", 0), "chrt": ("TPD", 1), "taskset": ("", 1), "unbuffer": ("", 0),
+    "su": ("wgGs --whitelist-environment --group --supp-group --shell", 1),
+    "runuser": ("uwgGs --user --whitelist-environment --group --supp-group --shell", 0),
+    "script": ("IOBTmEo --log-in --log-out --log-io --log-timing --logging-format --echo --output-limit", 1),
+    "pkexec": ("u --user", 0), "gosu": ("", 1), "su-exec": ("", 1), "fakeroot": ("lsib --lib --faked", 0),
+    "systemd-run": ("HMupE --host --machine --unit --property --description --slice --service-type --uid --gid --nice "
+                    "--working-directory --setenv --path-property --socket-property --timer-property --on-active --on-boot "
+                    "--on-startup --on-unit-active --on-unit-inactive --on-calendar --expand-environment", 0),
+    "setpriv": ("--ambient-caps --inh-caps --bounding-set --ruid --euid --rgid --egid --reuid --regid --groups --securebits "
+                "--pdeathsig --selinux-label --apparmor-profile --landlock-access --landlock-rule --seccomp-filter --ptracer", 0),
+    "unshare": ("RwSGl --root --wd --setuid --setgid --map-user --map-group --map-users --map-groups --propagation "
+                "--setgroups --load-interp --monotonic --boottime", 0),
+    "nsenter": ("tW --target --wdns", 0), "xvfb-run": ("nefpsw --server-num --error-file --auth-file --xauth-protocol "
+                                                      "--server-args --wait", 0),
+    "parallel": ("jPIaSnNLsdCEr --jobs --max-procs --arg-file --colsep --delay --delimiter --halt --joblog --load --max-args "
+                 "--max-chars --max-replace-args --memfree --results --retries --sshlogin --sshloginfile --tagstring --timeout "
+                 "--tmpdir --workdir --wd", 0),
 }
+# Launchers that take the command as one string: `su -c '...' user`, `script -qc '...' file`.
+COMMAND_OPTION = {"su", "runuser", "script"}
 # Pipeline stages; code inside stays intact. A lone `&` ends a command too, unless
 # it belongs to a redirect (`2>&1`, `&>file`).
 STAGE_SPLIT = re.compile(r"\n|;|&&|\|\||\|&?|(?<![<>&])&(?![&>])")
@@ -550,7 +568,18 @@ def _launched(name, words):
     if name == "env":   # -S splits its value into a command
         words = [w[2:] if re.match(r"-S.", w) else w for w in words if w not in ("-S", "--split-string")]
         words = [re.sub(r"^--split-string=", "", w) for w in words]
+    if name in COMMAND_OPTION:
+        for i, w in enumerate(words):
+            given = re.match(r"(?:-[a-zA-Z]*?c|--(?:session-)?command(?:=|$))(.*)", w)
+            if given:
+                return ([given.group(1)] if given.group(1) else []) + words[i + 1:]
+            if w == "--":
+                break
+        if name == "su":
+            return []   # it opens a shell
     words = _skip_options(words, takes_value)
+    if name == "parallel" and any(re.match(r":::", w) for w in words):   # `parallel rm {} ::: a b` runs `rm a`, `rm b`
+        words = [w for w in words if w != "{}" and not w.startswith(":::")]
     if name == "env":
         while words and re.match(r"^\w+=", words[0]):
             words.pop(0)
