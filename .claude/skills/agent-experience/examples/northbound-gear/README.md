@@ -2,6 +2,8 @@
 
 This is the skill after it was made specific to one agent: a shopping assistant for a made-up outdoor gear store, running on Claude, traced in Langfuse, with an LLM judge scoring every reply for accuracy, tool use and helpfulness. It's the one I run in the video, exactly as it is in that agent's repo, so it won't run here on its own. It's what the general skill's first-run setup is aiming for.
 
+The scripts here are kept as they were in the video. The general ones have since changed: `other` conversations are left out of the percentages, conversations that began before `--since` stay whole, and text is escaped in the tables. Start your own from the general scripts, not from these.
+
 | File | In that repo it lives at |
 |---|---|
 | `SKILL.md` | `.claude/skills/agent-experience/SKILL.md` |

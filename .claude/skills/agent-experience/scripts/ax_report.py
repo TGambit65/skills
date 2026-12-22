@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import statistics
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -73,7 +74,14 @@ def pct(n: int, d: int) -> str:
 
 
 def share(rs: list[dict], bucket: str) -> str:
-    return pct(sum(r["bucket"] == bucket for r in rs), len(rs))
+    """Share of the conversations the agent is meant for: `other` is left out of the division too."""
+    scope = [r for r in rs if r["bucket"] != "other"]
+    return pct(sum(r["bucket"] == bucket for r in scope), len(scope))
+
+
+def cell(value) -> str:
+    """Text from a conversation, safe inside a table row: one line, no column breaks, no HTML."""
+    return " ".join(str(value).split()).replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;")
 
 
 def main() -> None:
@@ -101,8 +109,12 @@ def main() -> None:
             bucket, signals = classify(sessions[sid], label, a)
             rows.append({"session_id": sid, "intent": label.get("intent", "other"), "ask": label.get("ask", ""),
                          "why": label.get("why", ""), "bucket": bucket, **signals})
+    unknown = [sid for sid in labels if sid not in sessions]
     if not rows:
         raise SystemExit("No labels match these sessions.")
+    if unknown:
+        print(f"WARNING: {len(unknown)} labels name a session that isn't in {a.sessions}, so they are not counted: "
+              f"{', '.join(map(str, unknown[:10]))}", file=sys.stderr)
 
     labelled = {r["session_id"] for r in rows}
     turn_scores = [v for sid in labelled for t in sessions[sid].get("turns", [])
@@ -116,9 +128,9 @@ def main() -> None:
     out = ["# Agent experience report", ""]
     head = f"**{total} conversations, {replies} replies"
     out += [head + (f", {len(turn_scores)} judge scores.**" if turn_scores else ".**"), ""]
-    experience = (f"{pct(by_bucket['confirmed_success'], total)} confirmed success, "
-                  f"{pct(by_bucket['success_with_grind'], total)} success with a grind, "
-                  f"{pct(by_bucket['failure'], total)} failure, {pct(by_bucket['other'], total)} other (out of scope)")
+    experience = (f"{share(rows, 'confirmed_success')} confirmed success, "
+                  f"{share(rows, 'success_with_grind')} success with a grind, {share(rows, 'failure')} failure "
+                  f"(of {total - by_bucket['other']} in scope; {by_bucket['other']} other, out of scope)")
     if turn_scores:
         out += ["| What the per-turn judge says | What the customers experienced |", "|---|---|",
                 f"| {pct(sum(v >= a.good_score for v in turn_scores), len(turn_scores))} of judge scores >= {a.good_score} "
@@ -138,7 +150,7 @@ def main() -> None:
     cols += ["Judge mean"] if turn_scores else []
     out += ["## By what the customer wanted", "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for intent, rs in sorted(groups.items(), key=lambda kv: -sum(r["bucket"] in ("failure", "success_with_grind") for r in kv[1])):
-        cells = [intent, str(len(rs)), share(rs, "confirmed_success"), share(rs, "success_with_grind"), share(rs, "failure"),
+        cells = [cell(intent), str(len(rs)), share(rs, "confirmed_success"), share(rs, "success_with_grind"), share(rs, "failure"),
                  str(sum(r["restated"] for r in rs)), str(sum(r["narrowed"] for r in rs)), str(sum(r["corrected"] for r in rs))]
         if has_events:
             cells.append(str(sum(r["self_serve"] for r in rs)))
@@ -158,7 +170,7 @@ def main() -> None:
                 continue  # only compare kinds of request every version saw
             for v in versions:
                 rs = per[v]
-                out.append(f"| {intent} | {v} | {len(rs)} | {share(rs, 'confirmed_success')} | {share(rs, 'success_with_grind')} | {share(rs, 'failure')} |")
+                out.append(f"| {cell(intent)} | {cell(v)} | {len(rs)} | {share(rs, 'confirmed_success')} | {share(rs, 'success_with_grind')} | {share(rs, 'failure')} |")
         out.append("")
 
     out += ["## Conversations", "", "| Bucket | Intent | Ask | Restated | Narrowed | Corrected | Judge mean | Why | Session |",
@@ -167,10 +179,13 @@ def main() -> None:
     for r in sorted(rows, key=lambda r: (order[r["bucket"]], r["intent"])):
         link = a.session_url.replace("{id}", r["session_id"]) if a.session_url else r["session_id"]
         judge = "-" if r["judge_mean"] is None else f"{r['judge_mean']:.2f}"
-        out.append(f"| {BUCKET_NAMES[r['bucket']]} | {r['intent']} | {r['ask']} | {r['restated']} | {r['narrowed']} | "
-                   f"{r['corrected']} | {judge} | {r['why']} | {link} |")
+        out.append(f"| {BUCKET_NAMES[r['bucket']]} | {cell(r['intent'])} | {cell(r['ask'])} | {r['restated']} | {r['narrowed']} | "
+                   f"{r['corrected']} | {judge} | {cell(r['why'])} | {cell(link)} |")
     if missing:
         out += ["", f"_{len(missing)} sessions have no label yet: {', '.join(missing[:10])}_"]
+    if unknown:
+        out += ["", f"_{len(unknown)} labels name a session that isn't in the export and are not counted: "
+                    f"{cell(', '.join(map(str, unknown[:10])))}_"]
 
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text("\n".join(out) + "\n", encoding="utf-8")

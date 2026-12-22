@@ -39,5 +39,5 @@ Every exporter writes one JSON file in this shape, whatever platform the convers
 ## Writing an exporter for another platform
 
 1. Find how to read whole conversations: the platform's API or SDK (LangSmith threads, Braintrust or Arize Phoenix traces, Helicone sessions), your own database or logs, or a file export.
-2. Copy `exporters/langfuse.py` to `exporters/<platform>.py` and replace the fetching. Keep the flags (`--out`, `--since`, `--limit`, `--sample`, `--seed`, `--agent-version`, `--events`), the inline dependency block, and the rule that keys come from the environment and are never printed.
+2. Copy `exporters/langfuse.py` to `exporters/<platform>.py` and replace the fetching. Keep the flags (`--out`, `--since`, `--limit`, `--sample`, `--seed`, `--agent-version`, `--events`), the inline dependency block, the behaviour (whole conversations even when they began before `--since`, `--limit` and `--sample` applied before the texts are downloaded, waiting and trying again on a rate limit), and the rule that keys come from the environment and are never printed.
 3. Pull 3 sessions and read them against the platform's UI: every turn there, in order, tool results whole, scores on the right turn. A field the exporter drops looks to the labeler like something the agent made up.
