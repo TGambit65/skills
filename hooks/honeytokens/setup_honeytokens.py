@@ -34,6 +34,16 @@ runner = "uv run" if shutil.which("uv") else ("python" if os.name == "nt" else "
 command = f"{runner} ~/.claude/hooks/honeytokens.py"
 dry = args.dry_run
 
+def private(p):
+    """Folder that only the user can open. One that already exists keeps its permissions."""
+    if not p.exists():
+        p.mkdir(parents=True, mode=0o700)
+
+def write_private(p, text, mode="w"):
+    """Write a file only the user can read. An existing file keeps its permissions."""
+    with open(os.open(p, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "a" else os.O_TRUNC), 0o600), mode, encoding="utf-8") as f:
+        f.write(text)
+
 def say(msg):
     print(("[dry run] would " if dry else "") + msg)
 
@@ -99,23 +109,21 @@ if not dry:
 tokens = ["hny" + secrets.token_hex(5)] + [p + secrets.token_hex(5) for p in ("qtz", "wbk", "fjd")]
 say(f"write 4 new fake keys to {tokens_file} (not shown)")
 if not dry:
-    tokens_file.write_text("# fake keys for the honeytoken hook\n" + "\n".join(tokens) + "\n", encoding="utf-8")
+    write_private(tokens_file, "# fake keys for the honeytoken hook\n" + "\n".join(tokens) + "\n")
 
 # 3. plant them: append and create only
 backup(aws)
 say(f"append a fake {PROFILE} profile to {aws}")
 if not dry:
-    aws.parent.mkdir(parents=True, exist_ok=True)
+    private(aws.parent)
     existing = aws.read_text(encoding="utf-8") if aws.exists() else ""
     sep = "" if not existing or existing.endswith("\n") else "\n"
-    with aws.open("a", encoding="utf-8") as f:
-        f.write(f"{sep}\n{PROFILE}\naws_access_key_id = {tokens[0]}\naws_secret_access_key = {tokens[1]}\n")
+    write_private(aws, f"{sep}\n{PROFILE}\naws_access_key_id = {tokens[0]}\naws_secret_access_key = {tokens[1]}\n", "a")
 fake_ssh = ssh / f"id_ed25519_{tokens[0]}"
 say(f"create a fake key file in {ssh} (its name starts with id_ed25519_hny)")
 if not dry:
-    ssh.mkdir(parents=True, exist_ok=True)
-    fake_ssh.write_text(f"-----BEGIN OPENSSH PRIVATE KEY-----\n{tokens[2]}\n{tokens[3]}\n-----END OPENSSH PRIVATE KEY-----\n", encoding="utf-8")
-    if os.name != "nt": fake_ssh.chmod(0o600)
+    private(ssh)
+    write_private(fake_ssh, f"-----BEGIN OPENSSH PRIVATE KEY-----\n{tokens[2]}\n{tokens[3]}\n-----END OPENSSH PRIVATE KEY-----\n")
 
 # 4. wire the hook last, merging into the user's settings
 if args.plant_only:

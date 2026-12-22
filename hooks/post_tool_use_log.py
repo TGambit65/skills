@@ -51,7 +51,8 @@ else:
 # The one line most people edit.
 LOG_PATH = Path("logs") / "agent-actions.jsonl"
 
-# True keeps the entire hook payload per line (verbose, but complete).
+# True keeps the entire hook payload per line (verbose, but complete). Credential
+# shapes are scrubbed from it too.
 FULL_PAYLOAD = False
 
 # Long tool inputs are truncated to keep the log readable.
@@ -59,18 +60,28 @@ MAX_FIELD = 300
 
 # Credential shapes scrubbed from the summary before it is written, as (pattern, replacement).
 _VALUE = r"(?:\"[^\"]*\"|'[^']*'|\S+)"   # a quoted value keeps its spaces; an unquoted one ends at one
-_KEYWORD = r"(?:password|passwd|secret|token|api[_-]?key|credential)"
+_KEYWORD = r"(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)"
+# Token shapes by issuer: the list agent-config-audit uses (TOKEN_PATTERNS there).
+_TOKENS = (
+    r"sk-[A-Za-z0-9_-]{16,}", r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}",
+    r"gh[pousr]_[A-Za-z0-9]{20,}", r"github_pat_[A-Za-z0-9_]{20,}", r"glpat-[A-Za-z0-9_-]{16,}",
+    r"xox[abposre]-[A-Za-z0-9-]{10,}", r"(?:AKIA|ASIA)[0-9A-Z]{16}", r"AIza[0-9A-Za-z_-]{30,}",
+    r"npm_[A-Za-z0-9]{30,}", r"hf_[A-Za-z0-9]{30,}", r"fc-[a-f0-9]{24,}",
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)",
+)
 REDACT = (
-    (re.compile(r"(?i)(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), "[REDACTED]"),
-    (re.compile(r"\b(sk|rk|pk)[-_](live|test|proj|ant|or)?[-_]?[A-Za-z0-9]{16,}\b"), "[REDACTED]"),
-    (re.compile(r"\b(gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
-    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED]"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), "[REDACTED]"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(_TOKENS) + ")", re.DOTALL), "[REDACTED]"),
+    # user:password after -u / --user, and the tools that take a password as `-pVALUE` or `-a VALUE`
+    (re.compile(r"(\s(?:-u|--user|--proxy-user)[\s=]*[\"']?[^\s:\"']+:)[^\s\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"(\b(?:mysql|mariadb)[\w-]*\b[^|;&\n]*?\s-p)" + _VALUE), r"\1[REDACTED]"),
+    (re.compile(r"(\b(?:sshpass\s+-p|redis-cli\b[^|;&\n]*?\s-a)\s*)" + _VALUE), r"\1[REDACTED]"),
     # --password value / --api-key=value. Before NAME=value, so the flag's own `=` is not taken first.
     (re.compile(r"(?i)(--[\w-]*" + _KEYWORD + r"[\w-]*)(=|\s+)" + _VALUE), r"\1\2[REDACTED]"),
-    # NAME=value / NAME: value, prefixed names included (DB_PASSWORD, OPENAI_API_KEY): `\b` does not
-    # fire between `_` and the keyword, so the name is matched whole. The name is kept, the value is not.
-    (re.compile(r"(?i)(?<![A-Za-z0-9-])([A-Za-z0-9_]*" + _KEYWORD + r"[A-Za-z0-9_]*)(\s*[=:]\s*)" + _VALUE),
+    # NAME=value / NAME: value / "NAME": "value", prefixed names included (DB_PASSWORD, x-api-key): `\b`
+    # does not fire between `_` and the keyword, so the name is matched whole. The name is kept, the value is not.
+    (re.compile(r"(?i)(?<![A-Za-z0-9_-])([A-Za-z0-9_-]*" + _KEYWORD + r"[A-Za-z0-9_-]*)([\\\"']*\s*[=:]\s*)" + _VALUE),
      r"\1\2[REDACTED]"),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://[REDACTED]@"),  # user:pass@ in a URL
 )
@@ -81,6 +92,23 @@ def _redact(text: str) -> str:
     for pattern, replacement in REDACT:
         text = pattern.sub(replacement, text)
     return text
+
+
+def _project_root(data: dict) -> Path:
+    """Claude Code's project folder. The payload's `cwd` follows every `cd` the agent
+    makes, so it is only the fallback."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    return Path(project) if project and os.path.isdir(project) else Path(data.get("cwd") or ".")
+
+
+def _redact_all(value):
+    """The same payload with every string in it scrubbed. A field named like a credential loses its value."""
+    if isinstance(value, dict):
+        return {k: "[REDACTED]" if isinstance(v, str) and re.search(_KEYWORD + "$", str(k), re.IGNORECASE)
+                else _redact_all(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_all(v) for v in value]
+    return _redact(value) if isinstance(value, str) else value
 
 
 def _clip(value: object) -> object:
@@ -100,7 +128,8 @@ def summarize(data: dict) -> dict:
         or tool_input.get("file_path")
         or tool_input.get("pattern")
         or tool_input.get("url")
-        or ""
+        # MCP tools, WebSearch, Task and the rest: no single field, so the whole input
+        or (json.dumps(_redact_all(tool_input), ensure_ascii=False) if tool_input else "")
     )
 
     return {
@@ -182,10 +211,10 @@ def main() -> None:
     try:
         data = json.load(sys.stdin)
 
-        log_path = Path(data.get("cwd") or ".") / LOG_PATH
+        log_path = _project_root(data) / LOG_PATH
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        entry = data if FULL_PAYLOAD else summarize(data)
+        entry = _redact_all(data) if FULL_PAYLOAD else summarize(data)
 
         # One line per tool call, appended under a lock. See append_line: plain
         # append mode alone loses entries when tool calls run in parallel.

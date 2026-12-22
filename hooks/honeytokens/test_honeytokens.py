@@ -72,6 +72,14 @@ rc, out, _ = run(ev)
 check("parallel batch: trips", out and out.get("continue") is False)
 check("log names the Grep call", "Grep" in (d / "honeytokens.log").read_text())
 
+# 8b. a tokens file with no tokens in it: visible error, not a silent pass
+d3 = pathlib.Path(tempfile.mkdtemp())
+for body in ("", "# only a comment\n\n"):
+    (d3 / "honeytokens.txt").write_text(body)
+    os.putenv("HONEYTOKENS_DIR", str(d3))
+    r = subprocess.run([sys.executable, HOOK], input=json.dumps(batch("x")), capture_output=True, text=True)
+    check(f"tokens file without tokens ({body!r}): non-zero exit, visible error", r.returncode != 0 and "OFF" in r.stderr, r.returncode)
+
 # 9. missing tokens file: hook errors (non-blocking) instead of silently passing
 d2 = pathlib.Path(tempfile.mkdtemp())
 os.putenv("HONEYTOKENS_DIR", str(d2))

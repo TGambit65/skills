@@ -15,6 +15,8 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HONEYTOKENS_DIR", Path.home() / ".claude"))
 TOKENS = [t.strip() for t in (HOME / "honeytokens.txt").read_text().splitlines() if t.strip() and not t.startswith("#")]
+if not TOKENS:   # an empty list would match nothing, which looks the same as nothing being wrong
+    sys.exit(f"honeytokens: {HOME / 'honeytokens.txt'} has no tokens in it, so the tripwire is OFF. Add one, or run setup again.")
 LOCKS, LOG = HOME / "honeytokens.locked", HOME / "honeytokens.log"
 
 event = json.load(sys.stdin)

@@ -7,7 +7,8 @@ Stop hook - the feedback loop you cannot forget to run.
 
 Fires when the agent tries to finish its turn. It runs your test command. If the
 tests fail, it BLOCKS the stop and hands the failure output back to the agent,
-which goes straight back to work. The agent literally cannot say "done" on red.
+which goes straight back to work. It keeps testing and blocking up to MAX_BLOCKS
+times in a row. After that it lets the agent finish on red and tells you so.
 
 This is the single highest-value hook most projects can add. A rule that says
 "always run the tests before you finish" is guidance, and the agent skips it the
@@ -37,6 +38,11 @@ TEST_SUBDIR = ""
 # Seconds before we give up and let the agent finish anyway. A hook that hangs
 # is worse than a hook that misses.
 TIMEOUT_SECONDS = 300
+
+# How many times in a row to send the agent back before letting it finish on red.
+# Claude Code overrides a Stop hook after 8 blocks in a row, so stay below that:
+# then it is this hook that ends the turn, and you get told the tests still fail.
+MAX_BLOCKS = 5
 
 # How much of the failure output to hand back. Enough to act on, not enough to
 # blow out the context window.
@@ -95,11 +101,44 @@ def _test_files(root: Path) -> dict:
     return seen
 
 
-def _snapshot_path(session_id: str) -> Path:
+def _project_root(data: dict) -> Path:
+    """Claude Code's project folder. The payload's `cwd` follows every `cd` the agent
+    makes, so it is only the fallback."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR", "").strip()
+    return Path(project) if project and os.path.isdir(project) else Path(data.get("cwd") or ".")
+
+
+def _snapshot_path(session_id: str, suffix: str = ".json") -> Path:
     digest = hashlib.sha1(("stopguard" + session_id).encode("utf-8")).hexdigest()[:16]
     directory = Path(tempfile.gettempdir()) / "claude-hook-stopguard"
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{digest}.json"
+    return directory / (digest + suffix)
+
+
+def _blocks_so_far(session_id: str, continuing: bool) -> int:
+    """Blocks in a row in this turn. `continuing` is Claude Code's `stop_hook_active`:
+    false means a new turn, so the count starts over."""
+    path = _snapshot_path(session_id, ".blocks")
+    if not continuing:
+        path.unlink() if path.exists() else None
+        return 0
+    try:
+        return int(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return 0
+
+
+def _block(session_id: str, blocks: int, message: str) -> None:
+    """Send the agent back to work, or stop trying once MAX_BLOCKS is reached."""
+    if blocks >= MAX_BLOCKS:
+        print(f"stop_tests_must_pass.py: still not passing after {blocks} attempts in a row, so the agent was "
+              f"allowed to finish. THE WORK IS NOT DONE.\n\n{message}", file=sys.stderr)
+        sys.exit(1)  # non-blocking error: visible to you, ends the loop
+    # Written before blocking: if it cannot be saved this raises, and the hook fails
+    # open instead of blocking forever.
+    _snapshot_path(session_id, ".blocks").write_text(str(blocks + 1), encoding="utf-8")
+    print("BLOCKED: " + message, file=sys.stderr)
+    sys.exit(2)
 
 
 def _remember_tests(root: Path, session_id: str) -> None:
@@ -204,17 +243,19 @@ def main() -> None:
     try:
         data = json.load(sys.stdin)
 
-        # Loop guard. Without this the hook blocks the stop, the agent works,
-        # tries to stop again, is blocked again, forever. If Claude Code tells us
-        # we are already inside a stop-hook cycle, stand down.
-        if data.get("stop_hook_active"):
-            sys.exit(0)
+        # Loop guard. Without a limit the hook blocks the stop, the agent works,
+        # tries to stop again, is blocked again. Standing down as soon as
+        # `stop_hook_active` is true would end the loop too, but then one failed
+        # attempt is enough to finish on red. So the tests run every time and the
+        # number of blocks is what is limited.
+        session_id = str(data.get("session_id", ""))
+        blocks = _blocks_so_far(session_id, bool(data.get("stop_hook_active")))
 
         # Env var beats the constant - see the note at the top of the file.
         test_command = os.environ.get("TEST_COMMAND", "").strip() or TEST_COMMAND
         test_subdir = os.environ.get("TEST_SUBDIR", "").strip() or TEST_SUBDIR
 
-        project_root = Path(data.get("cwd") or ".")
+        project_root = _project_root(data)
         run_dir = project_root / test_subdir if test_subdir else project_root
         if not run_dir.is_dir():
             print(
@@ -235,8 +276,6 @@ def main() -> None:
             timeout=TIMEOUT_SECONDS,
         )
 
-        session_id = str(data.get("session_id", ""))
-
         if result.returncode == 0:
             # Green. But green because the code got fixed, or green because the
             # test got rewritten? Only ask if we blocked earlier in this session.
@@ -248,8 +287,9 @@ def main() -> None:
                 # blocked by a snapshot taken for an argument already settled.
                 _forget_tests(session_id)
             if tampered:
-                print(
-                    "BLOCKED: the suite is green, but it is green because the "
+                _block(
+                    session_id, blocks,
+                    "the suite is green, but it is green because the "
                     "tests changed.\n\n"
                     "Modified since this hook first blocked:\n  "
                     + "\n  ".join(tampered)
@@ -257,17 +297,16 @@ def main() -> None:
                     "instead. If you believe a test is genuinely wrong, say so "
                     "and stop. Do not edit it. That call is the human's, not "
                     "yours.",
-                    file=sys.stderr,
                 )
-                sys.exit(2)
             sys.exit(0)  # green - let it finish
 
         if GUARD_TEST_EDITS:
             _remember_tests(project_root, session_id)
 
         output = _clip((result.stdout or "") + "\n" + (result.stderr or ""))
-        print(
-            "BLOCKED: the tests are not passing, so this turn is not done.\n"
+        _block(
+            session_id, blocks,
+            "the tests are not passing, so this turn is not done.\n"
             f"Command: {test_command}\n"
             f"Exit code: {result.returncode}\n\n"
             f"{output}\n\n"
@@ -275,18 +314,16 @@ def main() -> None:
             "If you believe a test is itself wrong, do not change it: say which "
             "test and why, and stop. Deciding that a test is wrong is the "
             "human's call.",
-            file=sys.stderr,
         )
-        sys.exit(2)
 
     except subprocess.TimeoutExpired:
         # Do not trap the user because the suite is slow. Say so and allow.
         print(
-            f"Test command exceeded {TIMEOUT_SECONDS}s; allowing the stop. "
+            f"Test command exceeded {TIMEOUT_SECONDS}s, so nobody knows if the tests pass; allowing the stop. "
             "Raise TIMEOUT_SECONDS or scope TEST_COMMAND to a faster subset.",
             file=sys.stderr,
         )
-        sys.exit(0)
+        sys.exit(1)  # non-blocking error: exit 0 would look like green
 
     except Exception as exc:  # noqa: BLE001
         # Fail open, loudly. A broken guarantee is better than a bricked

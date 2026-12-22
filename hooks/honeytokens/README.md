@@ -110,8 +110,8 @@ string to `~/.claude/honeytokens.txt` and plant the same string where you want i
 
 **Test it:** in a NEW session, ask your agent to list the files in `~/.ssh`. It should stop with
 "HONEYTOKEN TRIPPED" and `~/.claude/honeytokens.log` gets a line. Start another session after (that one stays
-locked). Test suites: `python test_honeytokens.py` (the hook, 20 checks) and `python test_setup.py` (the setup,
-24 checks), no Claude Code needed.
+locked). Test suites: `python test_honeytokens.py` (the hook, 22 checks) and `python test_setup.py` (the setup,
+27 checks), no Claude Code needed.
 
 ## Where NOT to plant them
 
@@ -133,7 +133,7 @@ It is a tripwire, not a wall.
   go has done both; the hook stops everything after it. The `PreToolUse` check blocks sending a token the model
   already saw.
 - A hook on your machine runs where the agent runs. Anthropic's version runs server-side, out of the agent's reach.
-- If `~/.claude/honeytokens.txt` is missing, the hook errors on every call (non-blocking), so you'll notice.
+- If `~/.claude/honeytokens.txt` is missing or has no tokens in it, the hook errors on every call (non-blocking), so you'll notice.
 
 ## One gotcha if you write your own
 
@@ -144,7 +144,7 @@ which also accepts exit 2, but the JSON lets you set the message you see.
 ## Tested
 
 Claude Code 2.1.339, Windows, December 2026:
-- `test_honeytokens.py` (20 checks) and `test_setup.py` (24 checks: dry run changes nothing, no token ever printed,
+- `test_honeytokens.py` (22 checks) and `test_setup.py` (27 checks: dry run changes nothing, no token ever printed,
   existing profiles, keys and settings untouched, backups, refuses a second run, uninstall restores everything,
   broken settings abort with no changes).
 - Live headless sessions in throwaway repos: reading a decoy key (stopped, the model got no further turn), a

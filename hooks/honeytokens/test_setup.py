@@ -51,6 +51,16 @@ check("settings: 3 honeytoken hooks added", all(k in s["hooks"] for k in ("PostT
 check("settings: backup equals original", json.loads((h / ".claude/settings.json.bak-honeytokens").read_text()) == SET0)
 check("hook copied", (h / ".claude/hooks/honeytokens.py").exists())
 
+check("hook copied: permissions", os.name == "nt" or (h / ".claude/honeytokens.txt").stat().st_mode & 0o77 == 0)
+
+# a home without ~/.aws or ~/.ssh: what setup creates is private to the user
+bare = pathlib.Path(tempfile.mkdtemp()); r2 = run(bare)
+check("bare home: exit 0", r2.returncode == 0, r2.stderr)
+made = [bare / ".aws", bare / ".aws/credentials", bare / ".ssh", bare / ".claude/honeytokens.txt", *(bare / ".ssh").iterdir()]
+check("bare home: folders and files are private", os.name == "nt" or all(p.stat().st_mode & 0o77 == 0 for p in made),
+      [(str(p), oct(p.stat().st_mode)) for p in made])
+shutil.rmtree(bare)
+
 # running twice refuses
 r = run(h); check("second run refuses, changes nothing", r.returncode != 0 and "already" in (r.stdout + r.stderr))
 

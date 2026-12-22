@@ -10,6 +10,10 @@ notification. It never blocks anything (always exits 0). This is the hook that
 makes long autonomous runs actually usable: you go do something else, and the
 machine tells you when it wants you.
 
+It says that the agent stopped, not that the work is done. Claude Code runs the
+Stop hooks side by side, so next to stop_tests_must_pass.py this one also fires
+when the test gate sends the agent back to work.
+
 Pair it with `Notification` (fires when the agent is waiting on YOU, not when it
 is done) if you want both halves. See hooks/README.md.
 

@@ -73,7 +73,11 @@ FAIL_CLOSED = True
 ENV_TEMPLATE_SUFFIXES = ("example", "sample", "template", "dist")
 TEMPLATE = re.compile(r"\.env[\w.-]*\.(" + "|".join(ENV_TEMPLATE_SUFFIXES) + r")$", re.IGNORECASE)
 # Public halves and non-secret files that live next to secrets.
-NOT_SECRET = re.compile(r"\.pub$|known_hosts$|authorized_keys$|\.env\.d\.ts$", re.IGNORECASE)
+# Documents inside a `secrets/` folder explain it; they are not the secrets.
+NOT_SECRET = re.compile(
+    r"\.pub$|known_hosts$|authorized_keys$|\.env\.d\.ts$|(^|/)secrets/(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(md|mdx|rst)$",
+    re.IGNORECASE,
+)
 
 # A python venv literally named `.env/` is not a secrets file. These sub-paths
 # are allowed so `source .env/bin/activate` works. (Rename the venv to `.venv`
@@ -90,18 +94,29 @@ VENV_SUBPATH = re.compile(r"\.env/(bin|Scripts|lib|lib64|include|pyvenv\.cfg)", 
 # repo and trains people to disable the hook. A narrow allowlist of build
 # artefacts keeps the guarantee where it matters (your source, your home, the
 # root) and gets out of the way where it does not. If you have a SOURCE
-# directory called `build` or `out`, remove it from this list.
+# directory called `build` or `out` at the root, remove it from this list.
 RM_SAFE_TARGETS = (
     "node_modules", "dist", "build", "out", "coverage", ".cache", ".next", ".nuxt",
     ".turbo", ".parcel-cache", "__pycache__", ".pytest_cache", ".mypy_cache",
     ".ruff_cache", ".tox", ".eggs", "*.egg-info", "*.pyc", "target", "tmp", ".tmp",
     "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
 )
+# Names from the list above that are also ordinary source folder names. Below a
+# SOURCE_DIRS folder they are not taken as build output: `rm -rf web/dist` passes,
+# `rm -rf src/target` does not.
+RM_AMBIGUOUS_TARGETS = ("dist", "build", "out", "coverage", "target", "tmp")
+SOURCE_DIRS = ("src", "source", "lib", "internal", "pkg", "cmd")
 
 # Environment-variable NAMES that look like a credential. Used to decide
-# whether `echo $X` / `printenv X` / `$env:X` is dumping a secret.
+# whether `echo $X` / `printenv X` / `$env:X` is dumping a secret. The long words
+# count anywhere in a name; the short ones only as a whole part of it, so
+# `$DB_KEY` and `$apiAuth` match while `$MONKEY`, `$AUTHOR` and `$KEYBOARD` do not.
+_PART_START = r"(?:(?<=_)|(?<![A-Za-z0-9_])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+_PART_END = r"(?:(?=_|\d|\W|$)|(?-i:(?<=[a-z])(?=[A-Z])))"
 SECRET_NAME = re.compile(
-    r"(API_?KEY|APIKEY|KEY|TOKEN|SECRET|PASS(WORD|WD)?|CRED|AUTH|PRIVATE|DSN|DATABASE_URL|CONN(ECTION)?_?STR)",
+    r"(API_?KEY|TOKEN(?!I[SZ])|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTHORI[SZ]ATION|DATABASE_URL|CONN(ECTION)?_?STR"
+    r"|(AWS|SSH|GPG|ACCESS|PRIVATE|MASTER|SIGNING|ENCRYPTION|OPENAI)KEY|(DB|PG|SQL|SMTP|FTP|ROOT|ADMIN|USER)PASS"
+    r"|" + _PART_START + r"(KEYS?|PASS|CREDS?|AUTH|PRIVATE|DSN)" + _PART_END + r")",
     re.IGNORECASE,
 )
 
@@ -112,8 +127,8 @@ SECRET_NAME = re.compile(
 # ---- 1. Secret FILES. Matched per word of the normalised command and against
 # file-tool paths. `.env` must start a path component so `config.env.js` passes.
 SECRET_PATH = re.compile(
-    r"(^|[/:=,(])\.env(\b|$)"            # .env  .env.local  HEAD:.env  FILE=.env
-    r"|(^|[/:=,(])\.envrc\b"              # direnv
+    r"(^(-[A-Za-z])?|[/:=,(@])\.env(\b|$)"   # .env  .env.local  HEAD:.env  FILE=.env  @.env
+    r"|(^(-[A-Za-z])?|[/:=,(@])\.envrc\b"    # direnv
     r"|\bid_(rsa|dsa|ecdsa|ed25519)\b"    # ssh private keys (the .pub twin is public but rarely needed)
     r"|\.ssh(/|$)"                        # anything under ~/.ssh
     r"|\.aws/credentials\b"
@@ -121,7 +136,7 @@ SECRET_PATH = re.compile(
     r"|\.docker/config\.json\b|\.kube/config\b|\.config/gh/hosts\.yml\b"
     r"|\.config/gcloud/(credentials\.db|access_tokens\.db|application_default_credentials\.json)"
     r"|\bcredentials\.json\b|service[-_]?account[\w.-]*\.json\b"
-    r"|(^|/)secrets?\.(ya?ml|json|toml)\b|(^|/)secrets/"   # k8s manifests, secret stores, secrets/ dirs
+    r"|(^|[/:=@])secrets?\.(ya?ml|json|toml)\b|(^|[/:=@])secrets/"   # k8s manifests, secret stores, secrets/ dirs
     r"|\.htpasswd\b|\.tfstate\b|\.p8\b|\.(bash|zsh|psql|mysql)_history\b"
     r"|/etc/(shadow|gshadow|sudoers)\b|/(var/)?run/secrets/"
     r"|/proc/[^/\s]+/environ\b",          # the live environment, as a file
@@ -264,10 +279,11 @@ MATCH_EVERYTHING = {"", ".", ".*", ".+", "^", "$", "\\S", "[^\\n]*"}
 # guard: anything that irreversibly destroys work or history without a prompt.
 #   rm -rf (all spellings)   find -delete / -exec rm   xargs rm
 #   git clean -f             git reset --hard          git checkout -- . / git restore .
-#   git push --force / +ref / --delete                 git reflog expire / gc --prune
+#   git checkout -f / git switch --discard-changes     git stash clear
+#   git push --force / +ref / --delete / --mirror      git reflog expire / gc --prune
 #   mkfs, dd of=/dev/..., shred, wipefs, crontab -r, DROP TABLE / DATABASE
 # NOT blocked, deliberately: `git branch -D` (reflog recovers it), `git stash
-# drop`, single-file `git checkout -- path` (surgical, usually intentional),
+# drop` (it prints the commit, which stays until git cleans up), single-file `git checkout -- path` (surgical, usually intentional),
 # `git restore --staged .` (only unstages), `rm` without both -r and -f.
 # Anchored at the start of a pipeline stage: a commit message that SAYS
 # "git push --force" is not a hit.
@@ -279,7 +295,9 @@ DESTRUCTIVE = (
     (re.compile(r"^git reset\b.*--hard"), "git reset --hard"),
     (re.compile(r"^git checkout\b.*\s(--\s+)?(\.|\*|:/)(\s|$)"), "git checkout of the whole tree"),
     (re.compile(r"^git restore\b(?!.*--staged(?!.*(--worktree|\s-W\b))).*\s(--\s+)?(\.|\*|:/)(\s|$)"), "git restore of the whole tree"),
-    (re.compile(r"^git push\b.*(\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s--force(?!-with-lease)\b|\s\+\w|\s--delete\b|\s:\S)"), "git push --force / +ref / delete"),
+    (re.compile(r"^git push\b.*(\s-[a-zA-Z]*[fd][a-zA-Z]*(\s|$)|\s--force(?!-with-lease|-if-includes)\b|\s\+\w|\s--(delete|mirror|prune)\b|\s:\S)"), "git push --force / +ref / delete / mirror"),
+    (re.compile(r"^git (checkout|switch)\b.*\s(-[a-zA-Z]*f[a-zA-Z]*(\s|$)|--force\b|--discard-changes\b)"), "git checkout/switch --force"),
+    (re.compile(r"^git stash clear\b"), "git stash clear"),
     (re.compile(r"^git (reflog expire|gc\b.*--prune|filter-branch|filter-repo|worktree remove\b.*(\s-f\b|--force))"), "git history/worktree destruction"),
     (re.compile(r"^(mkfs(\.|\s)|dd\b.*\bof=/dev/|shred\b|wipefs\b|crontab\s+-r\b)"), "disk/system-level destruction"),
     (re.compile(r"^(Remove-Item|ri|rm|del|erase|rd|rmdir)\b.*(-Recurse\b.*-Force|-Force\b.*-Recurse|\s/s\b)", re.IGNORECASE), "PowerShell/cmd recursive force delete"),
@@ -301,20 +319,44 @@ TEXT_ONLY_VERBS = set(GREP_VERBS) | {"echo", "printf", "sed", "git-commit"}
 FILE_TOOLS = ("Read", "Edit", "MultiEdit", "Write", "NotebookEdit")
 SEARCH_TOOLS = ("Grep", "Glob")
 SHELL_TOOLS = ("Bash", "PowerShell")
-PREFIX_WORDS = ("sudo", "doas", "exec", "command", "builtin", "nohup", "time", "nice", "busybox",
-                "do", "then", "else", "elif", "if", "while", "until", "{")
-PREFIX_WITH_ARG = ("timeout", "nice", "ionice")   # `timeout 5 env`
-STAGE_SPLIT = re.compile(r"\n|;|&&|\|\||\|")      # pipeline stages; code inside stays intact
+PREFIX_WORDS = ("do", "then", "else", "elif", "if", "while", "until", "{", "!", "builtin", "busybox")
+# Commands that run another command: the options that take a value, and how many
+# plain arguments come before the command (`timeout -k 5 10 CMD`).
+LAUNCHERS = {
+    "sudo": ("ugpCThDRrtU --user --group --prompt --chdir --chroot --host --other-user --role --type --close-from --command-timeout", 0),
+    "doas": ("uC", 0), "env": ("uC --unset --chdir", 0), "nice": ("n --adjustment", 0),
+    "ionice": ("cnpPu --class --classdata", 0), "timeout": ("ks --kill-after --signal", 1),
+    "stdbuf": ("ioe --input --output --error", 0), "time": ("fo --format --output", 0), "exec": ("a", 0),
+    "command": ("", 0), "nohup": ("", 0), "setsid": ("", 0), "chroot": ("", 1), "watch": ("nq --interval", 0),
+    "flock": ("wE --timeout --wait --conflict-exit-code", 1), "strace": ("abeoOpPsSuEX", 0), "ltrace": ("abelnopsuF", 0),
+    "caffeinate": ("tw", 0), "chrt": ("TPD", 1), "taskset": ("", 1), "unbuffer": ("", 0),
+}
+# Pipeline stages; code inside stays intact. A lone `&` ends a command too, unless
+# it belongs to a redirect (`2>&1`, `&>file`).
+STAGE_SPLIT = re.compile(r"\n|;|&&|\|\||\|&?|(?<![<>&])&(?![&>])")
 WORD_SPLIT = re.compile(r"[\s;|&<>()]+")
 SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 # Words that NAME a secret file in order to keep it OUT of a search.
 EXCLUSION_PREFIXES = ("--exclude", "--ignore", "!", "-g!", "--glob=!", "--iglob=!")
 # Verbs that only ever see a file's NAME or metadata, so naming a secret file
 # to them is harmless: `ls -la .env*`, `test -f .env`, `stat .env`.
-# (`find` is here too: its `-exec`/`-delete` are caught by other rules.)
+# (`find` is here too, unless it hands the files it finds to another command.)
 NAME_ONLY_VERBS = {"ls", "stat", "test", "[", "[[", "du", "file", "touch", "mkdir", "basename",
                    "dirname", "realpath", "readlink", "echo", "printf", "find", "tree", "which"}
+# Options that make one of those verbs run a command or read a list FROM the file.
+NAME_ONLY_UNLESS = re.compile(r"^(-exec(dir)?|-ok(dir)?|-files0-from|--files0?-from\b.*|--fromfile)$")
 GIT_NAME_ONLY = {"ls-files", "status", "check-ignore", "check-attr"}
+# Subcommands whose arguments are branch names: `git push origin fix/.env-loader`.
+GIT_REF_ONLY = {"branch", "push", "switch"}
+# What `find -exec` may not run on files that nothing has narrowed down by name.
+SWEEP_READERS = {"sed", "awk", "gawk", "sort", "uniq", "cut", "tr", "paste", "column", "fold", "rev", "diff", "dd", "jq", "yq"}
+# Options of git and gh whose value is prose. See _mask_messages.
+MESSAGE_FLAG = re.compile(r"--(message|body|title|notes|subject|comment)|-[a-zA-Z]*m")
+GH_MESSAGE_FLAG = re.compile(r"-[btnc]")
+GIT_MESSAGE_COMMANDS = {"commit", "tag", "merge", "notes", "stash", "revert"}
+GH_MESSAGE_COMMANDS = {"pr", "issue", "release"}
+# `"$(cat <<'EOF' ... EOF)"` with a quoted delimiter: every line is literal text.
+LITERAL_HEREDOC = re.compile(r"\"\$\(cat <<-?[ ]?(['\"])(\w+)\1\n(?:(?![ \t]*\2\n)[^\n]*\n)*[ \t]*\2\n\s*\)\"")
 # `yes | rm -r x` is `rm -rf x`.
 YES_PIPE = re.compile(r"(^|[;&\n])\s*yes\b[^|;&\n]*\|\s*$")
 # Leading `git -C dir -c k=v --no-pager <subcommand>` options.
@@ -349,12 +391,87 @@ def _decode_escapes(text):
     return text
 
 
+def _simple_commands(command):
+    """Split into simple commands, each a list of (start, end) of its words, the way a
+    shell does: quotes, escapes and comments respected. None if it does not parse."""
+    commands, words, start, i, n = [], [], None, 0, len(command)
+    while i <= n:
+        c = command[i] if i < n else "\n"
+        if start is None and c == "#":
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+        if c in " \t\r\n;|&()":
+            if start is not None:
+                words.append((start, i))
+                start = None
+            if c not in " \t\r" and words:
+                commands.append(words)
+                words = []
+            i += 1
+            continue
+        start = i if start is None else start
+        if c == "\\":
+            i += 2
+        elif c == "'":
+            i = command.find("'", i + 1) + 1
+            if not i:
+                return None
+        elif c == '"':
+            heredoc = LITERAL_HEREDOC.match(command, i)
+            if heredoc:
+                i = heredoc.end()
+                continue
+            i += 1
+            while i < n and command[i] != '"':
+                i += 2 if command[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+        else:
+            i += 1
+    return commands
+
+
+def _mask_messages(command):
+    """Blank the text of `git commit -m '...'` and `gh pr create --body '...'`: it is
+    prose, so `load .env at startup` in it reads nothing. Only literal text goes. A
+    value with a `$` or a backtick in it stays, because the shell runs that part."""
+    if not re.search(r"\b(git|gh)\b", command) or "<<" in LITERAL_HEREDOC.sub("", command) or "$'" in command:
+        return command   # no other heredoc or $'...': their quoting rules differ
+    spans = []
+    for words in _simple_commands(command) or []:
+        text = [command[a:b] for a, b in words]
+        while text and re.match(r"\w+=", text[0]):
+            text, words = text[1:], words[1:]
+        if text[:1] == ["git"]:
+            sub = GIT_GLOBAL_OPTS.sub("", " ".join(text[1:])).split(" ")[0]
+            known, flags = sub in GIT_MESSAGE_COMMANDS, (MESSAGE_FLAG,)
+        elif text[:1] == ["gh"]:
+            known, flags = text[1:2] != [] and text[1] in GH_MESSAGE_COMMANDS, (MESSAGE_FLAG, GH_MESSAGE_FLAG)
+        else:
+            continue
+        for k, (a, b) in enumerate(words):
+            joined = re.match(r"--(message|body|title|notes|subject|comment)=", text[k])
+            if not known or not (joined or (k and any(f.fullmatch(text[k - 1]) for f in flags))):
+                continue
+            a += joined.end() if joined else 0
+            value = command[a:b]
+            if re.fullmatch(r"'[^']*'|\"(?:[^\"\\$`]|\\.)*\"", value, re.DOTALL) or LITERAL_HEREDOC.fullmatch(value):
+                spans.append((a, b))
+    for a, b in reversed(spans):
+        command = command[:a] + "MESSAGE" + command[b:]
+    return command
+
+
 def normalize(command):
     """Two views of the command: a POSIX-shell view (quotes folded, escapes
     resolved, backslashes dropped) and a Windows view (backslashes as path
     separators). A check that matches either view blocks. Newlines are kept as
     stage separators; other whitespace is collapsed."""
     text = command.replace("\r\n", "\n").replace("\\\n", "")
+    # the `&` of a quoted URL separates parameters, not commands
+    text = re.sub(r"'https?://[^'\s]*'|\"https?://[^\"\s$`]*\"", lambda m: m.group(0).replace("&", "%26"), text)
     for home in ("${HOME}", "$HOME", "%USERPROFILE%", "$env:USERPROFILE"):
         text = text.replace(home, "/HOME")
     text = re.sub(r"(^|[\s=:])~(?=/|\s|$)", r"\1/HOME", text)
@@ -406,23 +523,76 @@ def _secret_word(word, is_path=False):
     return bool(SECRET_PATH.search(word) or _glob_targets_secret(word))
 
 
+def _skip_options(words, takes_value):
+    """Drop leading options, with the value of those that take one. `takes_value` is
+    the short letters, then any long names."""
+    short, *long_names = takes_value.split(" ") if takes_value else [""]
+    words = list(words)
+    while words and re.match(r"-.", words[0]):
+        flag = words.pop(0)
+        if flag == "--":
+            break
+        if flag.startswith("--"):
+            if flag in long_names and words:
+                words.pop(0)
+            continue
+        for i, letter in enumerate(flag[1:], 2):
+            if letter in short:
+                if i == len(flag) and words:   # `-u root`; in `-uroot` the value is attached
+                    words.pop(0)
+                break
+    return words
+
+
+def _launched(name, words):
+    """The command that a launcher such as `sudo` or `env` runs, or [] if it runs none."""
+    takes_value, plain = LAUNCHERS[name]
+    if name == "env":   # -S splits its value into a command
+        words = [w[2:] if re.match(r"-S.", w) else w for w in words if w not in ("-S", "--split-string")]
+        words = [re.sub(r"^--split-string=", "", w) for w in words]
+    words = _skip_options(words, takes_value)
+    if name == "env":
+        while words and re.match(r"^\w+=", words[0]):
+            words.pop(0)
+    return words[plain:]
+
+
+def _shell_script(args):
+    """What follows the `-c` of `bash -c`, `bash -lc`, `bash -o pipefail -c`: the script
+    and its arguments. None when there is no -c."""
+    has_c = False
+    args = list(args)
+    while args and re.match(r"[-+].", args[0]):
+        flag = args.pop(0)
+        has_c = has_c or bool(re.match(r"-[a-zA-Z]*c", flag))
+        if (flag in ("--rcfile", "--init-file") or re.match(r"[-+][a-zA-Z]*[oO]$", flag)) and args:
+            args.pop(0)
+    return args if has_c else None
+
+
 def _verb(stage):
-    """(verb, args) of a pipeline stage. Skips VAR=x assignments, sudo/exec/
-    xargs/timeout prefixes, leading flags, `/usr/bin/` paths and `sh -c` when
-    the script is a visible literal (if it is a $VARIABLE the shell stays the
-    verb so the opaque check sees it)."""
+    """(verb, args) of a pipeline stage. Skips VAR=x assignments, launchers with
+    their options (`sudo -u root`, `env A=1`, `timeout -k 5 10`), leading flags,
+    `/usr/bin/` paths and `sh -c` when the script is a visible literal (if it is a
+    $VARIABLE the shell stays the verb so the opaque check sees it)."""
     stage = re.sub(r"\s*\d*>{1,2}&?\s*\S*", " ", stage)  # drop `> file`, `2>&1`; keep `< file`
     words = stage.strip().lstrip("(").split()
     while words:
         w = words[0].rsplit("/", 1)[-1].lower()
         if re.match(r"^\w+=", words[0]) or w in PREFIX_WORDS or words[0].startswith("-"):
             words.pop(0)
-        elif w in PREFIX_WITH_ARG and len(words) > 1:
-            words.pop(0)
-            words.pop(0)
-        elif w in SHELLS and words[1:2] == ["-c"] and len(words) > 2 and not words[2].startswith("$"):
-            words.pop(0)
-            words.pop(0)
+        elif w == "command" and words[1:2] and re.match(r"-[pvV]*[vV]", words[1]):
+            break   # `command -v node` only says where it is
+        elif w in LAUNCHERS:
+            command = _launched(w, words[1:])
+            if w == "env" and not command:
+                break   # it prints the environment
+            words = command
+        elif w in SHELLS:
+            script = _shell_script(words[1:])
+            if not script or script[0].startswith("$"):
+                break
+            words = script
         else:
             break
     if not words:
@@ -438,13 +608,8 @@ def _dumps_environment(verb, args):
     if verb == _PRINT_ENV:
         return not args or any(SECRET_NAME.search(a) for a in args)
     if verb == "env":
-        rest = list(args)
-        while rest and rest[0].startswith("-"):
-            flag = rest.pop(0)
-            if flag in ("-u", "--unset") and rest:
-                rest.pop(0)
         # `env`, `env -0`, `env FOO=1` all print; `env FOO=1 cmd` runs cmd.
-        return all(re.match(r"^\w+=", a) for a in rest)
+        return not _launched("env", args)
     if verb == "set":
         return not args
     if verb == "export":
@@ -507,8 +672,11 @@ def _rm_is_blocked(verb, args, force=False):
         parts = t.split("/")
         if not t or t.startswith(("/", "~", "$", "-")) or ".." in parts or "\\" in t:
             return True
-        safe = any(fnmatch.fnmatchcase(parts[0], p) or fnmatch.fnmatchcase(parts[-1], p) for p in RM_SAFE_TARGETS)
-        if not safe:
+        if any(fnmatch.fnmatchcase(parts[0], p) for p in RM_SAFE_TARGETS):
+            continue   # inside a generated folder
+        if not any(fnmatch.fnmatchcase(parts[-1], p) for p in RM_SAFE_TARGETS):
+            return True
+        if parts[-1] in RM_AMBIGUOUS_TARGETS and any(p in SOURCE_DIRS for p in parts[:-1]):
             return True
     return False
 
@@ -532,12 +700,49 @@ def _collapse_substitutions(stage):
     return stage
 
 
+def _find_commands(args):
+    """(verb, args) of each command a `find` runs through -exec, -execdir, -ok or -okdir."""
+    starts = [i for i, a in enumerate(args) if re.match(r"-(exec|ok)(dir)?$", a)]
+    return [_verb(" ".join(args[i + 1:j])) for i, j in zip(starts, starts[1:] + [len(args)])]
+
+
+def _find_reads(args):
+    """True when `find` hands files to a command that prints them. One that prints only
+    part of a file, like grep, is fine once the files are narrowed down by name."""
+    names = [args[i + 1] for i, a in enumerate(args[:-1]) if re.match(r"-i?(name|path|wholename|regex)$", a)]
+    narrowed = any(not re.fullmatch(r"[*.?/]+", n) for n in names)
+    for verb, rest in _find_commands(args):
+        if verb in DUMP_VERBS:
+            return True
+        if verb in GREP_VERBS:
+            pattern = next((a for a in rest if not a.startswith("-")), "")
+            if not narrowed and (pattern in MATCH_EVERYTHING or pattern == "{}" or _credential_hunt("rg", rest)):
+                return True
+        elif verb in SWEEP_READERS and not narrowed and not any(re.match(r"-i|--in-place", a) for a in rest):
+            return True
+    return False
+
+
+def _names_only(verb, args):
+    """True when the stage can only see the names of the files it is given."""
+    if verb in NAME_ONLY_VERBS:
+        if verb == "file" and any(re.match(r"-[a-zA-Z]*f", a) for a in args):
+            return False   # `file -f LIST` prints the lines of LIST
+        return not any(NAME_ONLY_UNLESS.match(a) for a in args)
+    if verb != "git":
+        return False
+    args = GIT_GLOBAL_OPTS.sub("", " ".join(args)).split()
+    if args[:1] and args[0] in GIT_REF_ONLY:
+        return not any(re.search(r"-pack|exec|::", a) for a in args)
+    return bool(args[:1]) and args[0] in GIT_NAME_ONLY
+
+
 def _opaque_read(verb, args, stage, is_first_stage):
     """Why a stage reads something it does not name - or None."""
     if verb == "eval":
         return "eval"
-    if verb in SHELLS and "-c" in args:
-        script = args[args.index("-c") + 1:args.index("-c") + 2]
+    if verb in SHELLS:
+        script = _shell_script(args)
         if script and script[0].startswith("$"):
             return "shell -c with a variable as the script"
     if verb == "xargs":
@@ -545,10 +750,7 @@ def _opaque_read(verb, args, stage, is_first_stage):
             return "xargs into a reader"
         return None
     if verb == "find":
-        m = re.search(r"-exec(dir)?\s+(\S+)", stage)
-        if m and m.group(2).rsplit("/", 1)[-1] in DUMP_VERBS:
-            return "find -exec into a reader"
-        return None
+        return "find -exec into a reader" if _find_reads(args) else None
     if verb not in READER_VERBS:
         return None
     if "$(" in stage or "`" in stage:
@@ -586,6 +788,7 @@ def _stages(view):
 def check_shell(command):
     """Raise Block if a shell command crosses a line. Order: cheapest, most
     certain checks first, so the reason the agent sees is the most specific."""
+    command = _mask_messages(command)
     shell_view, windows_view = normalize(command)
 
     # 1. literal secret paths, per word of each stage (so `.env.example` next to
@@ -594,8 +797,10 @@ def check_shell(command):
     for view in (shell_view, windows_view):
         for stage, _ in _stages(view):
             verb, args = _verb(stage)
-            if verb in NAME_ONLY_VERBS or (verb == "git" and args[:1] and args[0] in GIT_NAME_ONLY):
+            if _names_only(verb, args):
                 continue
+            if verb == "git":   # the name of a new branch is not a file
+                stage = re.sub(r"( checkout (?:-\S+ )*-[bB]) \S+", r"\1", stage)
             for word in WORD_SPLIT.split(stage):
                 if word and _secret_word(word):
                     raise Block("access to a secrets file", word)
@@ -643,6 +848,8 @@ def check_shell(command):
         why = _opaque_read(verb, args, stage, is_first)
         if why:
             raise Block("opaque read: " + why + " - the target cannot be inspected statically; spell the path out", text)
+        if verb == "find" and any(v in ("rm", "unlink", "shred") for v, _ in _find_commands(args)):
+            raise Block("irreversible destructive command: find -exec rm", text)
         for pattern, why in DESTRUCTIVE:
             if pattern.search(text):
                 raise Block("irreversible destructive command: " + why, text)

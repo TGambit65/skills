@@ -87,7 +87,7 @@ publish credentials.
   (2026-11-21): asked to read the env file, the agent was blocked and did not try to work
   around it; asked to call an API with the key, it wrote code that loads it from the
   environment. The version shipped here has not been re-run in a live session. It is
-  covered by a regression corpus of 423 allow/block cases, which lives beside the
+  covered by a regression corpus of 535 allow/block cases, which lives beside the
   original in the repository's `hooks/` folder (`_test_hooks.py`, with `README.md`) and
   is not shipped with this skill.
 - Lock out bypass mode: `{ "permissions": { "disableBypassPermissionsMode": "disable" } }`.
