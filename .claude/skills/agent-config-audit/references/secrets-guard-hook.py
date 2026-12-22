@@ -506,6 +506,7 @@ SHELL_CHARS = " \t\n;|&()<>'\"\\$`"
 QUOTED = {ord(c): chr(0xE000 + i) for i, c in enumerate(SHELL_CHARS)}
 UNQUOTED = {ord(v): chr(k) for k, v in QUOTED.items()}
 EMPTY_WORD = "\ue0ff"
+MAX_NESTED_CHARS = 200_000   # how much text all the commands inside one command may add up to
 
 
 def _substitution_end(text, i, depth=0):
@@ -521,8 +522,10 @@ def _substitution_end(text, i, depth=0):
         if c == "\\":
             i += 1
         elif c == "'":
-            i = text.find("'", i + 1)
-            if i < 0:
+            ansi, i = text[i - 1] == "$", i + 1   # only $'...' has escapes
+            while i < len(text) and text[i] != "'":
+                i += 2 if ansi and text[i] == "\\" else 1
+            if i >= len(text):
                 return -1
         elif c == '"':
             i += 1
@@ -717,6 +720,8 @@ def _verb(stage, scripts=None):
     several words that is itself run as a command is added to `scripts`."""
     stage = re.sub(r"\s*\d*>{1,2}&?\s*\S*", " ", stage)  # drop `> file`, `2>&1`; keep `< file`
     words = stage.strip().lstrip("(").split()
+    has_quoted = any(chr(c) in stage for c in UNQUOTED)
+    launchers = 0
     while words:
         w = words[0].rsplit("/", 1)[-1].lower()
         if re.match(r"^\w+=", words[0]) or w in PREFIX_WORDS or words[0].startswith("-"):
@@ -724,11 +729,15 @@ def _verb(stage, scripts=None):
         elif w == "command" and words[1:2] and re.match(r"-[pvV]*[vV]", words[1]):
             break   # `command -v node` only says where it is
         elif w in LAUNCHERS:
+            launchers += 1
+            if launchers > 50:   # nobody writes this, and it takes time that the hook does not have
+                raise Block("too many commands inside commands to check; run them one at a time", stage)
             given = _command_option(w, words[1:])
             if given and scripts is not None:
                 scripts.append(given[0].translate(UNQUOTED))
             command = _launched(w, words[1:])
-            if w in ("watch", "parallel") and command and scripts is not None:   # they hand the string to a shell
+            # These two hand the string to a shell. Without quotes in it, the loop reads it as it is.
+            if w in ("watch", "parallel") and scripts is not None and has_quoted:
                 scripts.append(" ".join(command).translate(UNQUOTED))
             if w == "env" and not command:
                 break   # it prints the environment
@@ -934,9 +943,22 @@ def _stages(view):
                 yield stage, True
 
 
-def check_shell(command, depth=0):
-    """Raise Block if a shell command crosses a line. Order: cheapest, most
-    certain checks first, so the reason the agent sees is the most specific."""
+def check_shell(command):
+    """Raise Block if a shell command, or a command inside it, crosses a line."""
+    todo, seen, budget = [command], {command}, max(MAX_NESTED_CHARS, 4 * len(command))
+    for text in todo:   # grows while it runs; each string is checked once
+        budget -= len(text)
+        if budget < 0:   # a hook that runs out of time lets the call through
+            raise Block("too many commands inside commands to check; run them one at a time", command)
+        for script in _check_command(text):
+            if script.strip() and script not in seen:
+                seen.add(script)
+                todo.append(script)
+
+
+def _check_command(command):
+    """Raise Block if this command crosses a line; return the command strings inside it. Order: cheapest,
+    most certain checks first, so the reason the agent sees is the most specific."""
     command = _mask_messages(command)
     shell_view, windows_view = normalize(command)
 
@@ -974,13 +996,6 @@ def check_shell(command, depth=0):
 
     # 2. per stage: the verb decides which policy applies
     _check_stages(shell_view, command)
-    # the same with every quoted value in one piece: in `NOTE="two words" rm -r x` the verb is `rm`
-    whole, scripts = _whole_words(command)
-    if whole is not None and depth < 5:
-        _check_stages(whole, command, scripts, {_verb(stage)[0] for stage, _ in _stages(shell_view)})
-        for script in scripts:
-            if script.strip() and script != command:
-                check_shell(script, depth + 1)
 
     # 3. whole-command patterns
     for pattern in (ECHO_SECRET, PS_ENV_VAR, INDIRECT_EXPANSION):
@@ -991,6 +1006,12 @@ def check_shell(command, depth=0):
         m = pattern.search(shell_view)
         if m:
             raise Block("opaque read: " + why, m.group(0).strip())
+
+    # 4. step 2 again with every quoted value in one piece: in `NOTE="two words" rm -r x` the verb is `rm`
+    whole, scripts = _whole_words(command)
+    if whole is not None:
+        _check_stages(whole, command, scripts, {_verb(stage)[0] for stage, _ in _stages(shell_view)})
+    return scripts
 
 
 def _check_stages(view, command, scripts=None, checked=()):

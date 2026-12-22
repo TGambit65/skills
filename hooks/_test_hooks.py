@@ -568,6 +568,13 @@ SECRETS_CASES = [
     bash("NOTE='two words' bash -c 'cd app; NOTE=\"two words\" rm -rf src'", BLOCK, "both, after another command"),
     bash("echo \"$(NOTE='two words' rm -rf src)\"", BLOCK, "inside a substitution"),
     bash("cd app && NOTE='two words' rm -rf src", BLOCK, "second command"),
+    bash("echo \"$(NOTE=$'it\\'s two' rm -rf src)\"", BLOCK, "ANSI-C quotes inside a substitution"),
+    bash("watch " * 30 + "npm test", ALLOW, "many launchers in a row are quick"),
+    bash("parallel " * 40 + "echo $(cat a | base64 -d)", BLOCK, "a decode behind many launchers"),
+    bash("watch -n 'a b' " * 40 + "rm -rf src", BLOCK, "a delete behind many quoted launchers"),
+    bash("watch " * 3000 + "npm test", BLOCK, "too much nesting to check in time"),
+    bash("bash -c \"a 'b c'\"; " * 9000 + "npm test", ALLOW, "many short scripts are quick"),
+    bash("watch -n 'a b' " * 40 + "echo " + "x " * 20000, BLOCK, "a long command behind many quoted launchers"),
     bash("r''m -rf src", BLOCK, "empty quotes inside a word"),
     bash('"rm" -rf src', BLOCK, "quoted verb"),
     bash('2> "my log" rm -rf src', BLOCK, "redirect to a name with a space"),
@@ -867,10 +874,12 @@ def run_case(hooks_dir, case):
     env.pop("TEST_SUBDIR", None)
     env.pop("CLAUDE_PROJECT_DIR", None)
     env.update(case.env)
-    result = subprocess.run(
-        [sys.executable, str(hooks_dir / case.hook)],
-        input=stdin, capture_output=True, text=True, errors="replace", env=env, timeout=60,
-    )
+    command = [sys.executable, str(hooks_dir / case.hook)]
+    limit = 15 if case.hook == SECRETS else 60   # 15 is the timeout in the example settings: past it the call goes through
+    try:
+        result = subprocess.run(command, input=stdin, capture_output=True, text=True, errors="replace", env=env, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, -1, "", ""), f"still running after {limit} seconds"
     problem = None
     if result.returncode != case.expect:
         problem = f"expected exit {case.expect}, got {result.returncode}"
