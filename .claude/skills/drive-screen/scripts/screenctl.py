@@ -88,7 +88,35 @@ def die(code: str, msg: str, extra: list[str] | None = None) -> None:
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
+
+
+def must(cmd: list[str], doing: str, hints: list[str] | None = None,
+         **kw) -> subprocess.CompletedProcess:
+    """Run a command that sends input, and stop when it says it failed.
+
+    An input tool that is refused by the operating system exits non-zero and sends
+    nothing. Ignoring that prints a success line for a keystroke nobody received.
+    """
+    r = run(cmd, **kw)
+    if r.returncode != 0:
+        # The command itself is not echoed: for `type` it holds the text being typed.
+        why = (r.stderr.strip() or f"exit code {r.returncode}")[:300]
+        die("SEND_FAILED", f"{os.path.basename(cmd[0])} could not {doing}: {why}",
+            hints or ["Take a screenshot before retrying: it shows what did arrive."])
+    return r
+
+
+def feed_clipboard(cmd: list[str], text: str) -> None:
+    """Give a clipboard tool its text on stdin.
+
+    Its output goes nowhere on purpose. xclip stays behind to serve the clipboard, and
+    a copy of our stdout in its hands keeps whoever is reading that pipe waiting.
+    """
+    r = subprocess.run(cmd, input=text.encode("utf-8"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        die("CLIPBOARD_FAILED", f"{os.path.basename(cmd[0])} exited {r.returncode}.")
 
 
 def run_utf8(cmd: list[str], **kw) -> str:
@@ -292,7 +320,8 @@ if OS == "Windows":
           "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23,
           "pageup": 0x21, "pagedown": 0x22, "ctrl": 0x11, "shift": 0x10,
           "alt": 0x12, "win": 0x5B, "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73,
-          "f5": 0x74, "f6": 0x75, "f11": 0x7A, "f12": 0x7B,
+          "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78,
+          "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
           # Punctuation needs naming. A bare "`" would fall through to ord() below,
           # which is right for letters and digits (VK_A really is ord('A')) and
           # wrong for everything else. Backtick is here because the editor's
@@ -304,7 +333,11 @@ if OS == "Windows":
 
     def _send(evs: list) -> None:
         arr = (_INPUT * len(evs))(*evs)
-        user32.SendInput(len(evs), arr, ctypes.sizeof(_INPUT))
+        sent = user32.SendInput(len(evs), arr, ctypes.sizeof(_INPUT))
+        if sent != len(evs):
+            die("SEND_FAILED", f"Windows accepted {sent} of {len(evs)} input events.",
+                ["A window running as administrator refuses input from a normal one.",
+                 "Take a screenshot before retrying: it shows what did arrive."])
 
     def _key_ev(vk: int, up: bool):
         i = _INPUT(type=1)
@@ -464,6 +497,12 @@ elif OS == "Darwin":
     def _osa(script: str, lang: str = "AppleScript"):
         return run(["osascript", "-l", lang, "-e", script])
 
+    def _osa_send(script: str, doing: str) -> None:
+        must(["osascript", "-l", "AppleScript", "-e", script], doing,
+             ["Usually Accessibility is not granted to the app that RUNS this command:",
+              "  System Settings > Privacy & Security > Accessibility",
+              "Then re-run: screenctl.py doctor"])
+
     # JXA rather than AppleScript: it returns a delimited string in one call, so
     # the whole window list costs one osascript round trip. That matters because
     # each System Events call carries real latency (PyWinCtl documents 400-500ms
@@ -471,20 +510,48 @@ elif OS == "Darwin":
     _LIST = r"""
     var out = [];
     var se = Application("System Events");
+    // The window server's own numbers. System Events only offers a position in the
+    // front-to-back order, which changes the moment any window is raised.
+    var real = [];
+    try {
+      ObjC.import("CoreGraphics");
+      real = ObjC.deepUnwrap(ObjC.castRefToObject(
+        $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))) || [];
+    } catch (e) {}
+    function numberOf(pid, pos, sz) {
+      for (var k = 0; k < real.length; k++) {
+        var b = real[k].kCGWindowBounds;
+        if (real[k].kCGWindowOwnerPID === pid && b && b.X === pos[0] && b.Y === pos[1]
+            && b.Width === sz[0] && b.Height === sz[1]) {
+          return real.splice(k, 1)[0].kCGWindowNumber;
+        }
+      }
+      return null;
+    }
     var procs = se.applicationProcesses.whose({visible: true});
     for (var i = 0; i < procs.length; i++) {
-      var p = procs[i], wins;
-      try { wins = p.windows(); } catch (e) { continue; }
+      var p = procs[i], wins, pid;
+      try { wins = p.windows(); pid = p.unixId(); } catch (e) { continue; }
       for (var j = 0; j < wins.length; j++) {
         try {
           var pos = wins[j].position(), sz = wins[j].size();
-          out.push([p.name() + "#" + j, wins[j].name() || p.name(),
-                    pos[0], pos[1], sz[0], sz[1]].join(""));
+          var num = numberOf(pid, pos, sz);
+          out.push([p.name() + (num === null ? "#" + j : "@" + num),
+                    wins[j].name() || p.name(),
+                    pos[0], pos[1], sz[0], sz[1], j].join(""));
         } catch (e) {}
       }
     }
     out.join("\n");
     """
+
+    # Where each window sat in its application's front-to-back order at the last listing.
+    _ORDER: dict[str, int] = {}
+
+    def _app_of(win: Win) -> str:
+        """The process name in a handle: `Name@<window number>`, or `Name#<order>`."""
+        cut = max(win.id.rfind("@"), win.id.rfind("#"))
+        return win.id[:cut]
 
     def list_windows() -> list[Win]:
         r = _osa(_LIST, "JavaScript")
@@ -500,11 +567,12 @@ elif OS == "Darwin":
         out = []
         for line in r.stdout.splitlines():
             parts = line.split("")
-            if len(parts) == 6:
-                wid, title, x, y, w, h = parts
+            if len(parts) == 7:
+                wid, title, x, y, w, h, order = parts
                 try:
                     out.append(Win(wid, title, int(float(x)), int(float(y)),
                                    int(float(w)), int(float(h))))
+                    _ORDER[wid] = int(order)
                 except ValueError:
                     continue
         return out
@@ -513,32 +581,50 @@ elif OS == "Darwin":
         return _osa('tell application "System Events" to get name of first '
                     'application process whose frontmost is true').stdout.strip()
 
+    _FRONT = ('tell application "System Events" to tell (first application process '
+              'whose frontmost is true)\n'
+              'set {px, py} to position of window 1\n'
+              'set {sw, sh} to size of window 1\n'
+              'return (name of it) & linefeed & px & "," & py & "," & sw & "," & sh '
+              '& linefeed & (name of window 1)\nend tell')
+
     def same_window(win: Win) -> bool:
-        # Identity on macOS is the owning process: AXRaise has already brought the
-        # right window of that process to the front.
-        return foreground_id() == win.id.rsplit("#", 1)[0]
+        # The process alone is not identity: two windows of one editor share it. So the
+        # frontmost window has to match too, by title or by place. Either is enough,
+        # because typing can retitle a window ("unsaved") and an app can resize one.
+        r = _osa(_FRONT)
+        name, place, title = (r.stdout.rstrip("\n").split("\n", 2) + ["", "", ""])[:3]
+        if r.returncode != 0 or name != _app_of(win):
+            return False
+        here = f"{win.x},{win.y},{win.w},{win.h}"
+        return title == win.title or place.replace(" ", "") == here
 
     def raise_window(win: Win) -> None:
-        app, idx = win.id.rsplit("#", 1)
-        app = app.replace('"', '\\"')
+        app = _app_of(win).replace("\\", "\\\\").replace('"', '\\"')
+        idx = _ORDER.get(win.id, 0)
         _osa(f'tell application "System Events" to tell process "{app}" '
              f'to set frontmost to true')
         _osa(f'tell application "System Events" to tell process "{app}" '
-             f'to perform action "AXRaise" of window {int(idx) + 1}')
+             f'to perform action "AXRaise" of window {idx + 1}')
 
     def unlock_foreground() -> None:
         pass  # macOS has no foreground lock to defeat
 
     def type_text(text: str) -> None:
         safe = text.replace("\\", "\\\\").replace('"', '\\"')
-        _osa(f'tell application "System Events" to keystroke "{safe}"')
+        _osa_send(f'tell application "System Events" to keystroke "{safe}"', "type the text")
 
-    KEYNAME = {"enter": "return", "return": "return", "esc": "escape",
-               "escape": "escape", "tab": "tab", "space": "space",
-               "delete": "delete", "backspace": "delete",
-               "up": "up arrow", "down": "down arrow",
-               "left": "left arrow", "right": "right arrow",
-               "pageup": "page up", "pagedown": "page down"}
+    # Keys that produce no character go by number. `keystroke` only takes text, so
+    # `keystroke escape` is not an Escape press, and `keystroke "f5"` types f then 5.
+    # The numbers are kVK_* in Carbon's HIToolbox/Events.h. `delete` is the key a Mac
+    # labels delete, which erases backwards.
+    KEYCODE = {"enter": 36, "return": 36, "tab": 48, "space": 49,
+               "backspace": 51, "delete": 51, "forwarddelete": 117,
+               "esc": 53, "escape": 53, "home": 115, "end": 119,
+               "pageup": 116, "pagedown": 121,
+               "left": 123, "right": 124, "down": 125, "up": 126,
+               "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+               "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111}
     # Punctuation that must be spellable as a word: a backtick inside double
     # quotes is command substitution in most shells.
     LITERAL = {"backtick": "`", "grave": "`", "minus": "-", "equals": "=",
@@ -556,17 +642,22 @@ elif OS == "Darwin":
             die("BAD_KEY", f"expected exactly one non-modifier key in {keys!r}")
         k = rest[0]
         using = f" using {{{', '.join(mods)}}}" if mods else ""
-        if target := KEYNAME.get(k):
-            _osa(f'tell application "System Events" to keystroke {target}{using}')
+        if k in KEYCODE:
+            verb = f"key code {KEYCODE[k]}"
         else:
-            lit = LITERAL.get(k, k).replace("\\", "\\\\").replace('"', '\\"')
-            _osa(f'tell application "System Events" to keystroke "{lit}"{using}')
+            lit = LITERAL.get(k, k)
+            if len(lit) != 1:
+                die("BAD_KEY", f"unknown key {k!r} in {keys!r}",
+                    ["Known names: " + ", ".join(sorted({*KEYCODE, *LITERAL, *MODNAME}))])
+            lit = lit.replace("\\", "\\\\").replace('"', '\\"')
+            verb = f'keystroke "{lit}"'
+        _osa_send(f'tell application "System Events" to {verb}{using}', f"send {keys}")
 
     def move_click(x: int, y: int, button: str = "left", double: bool = False) -> None:
         cli = need("cliclick",
                    "brew install cliclick   (macOS ships no coordinate-click CLI)")
-        run([cli, f"{'dc' if double else ('rc' if button == 'right' else 'c')}:"
-                  f"{int(x)},{int(y)}"])
+        must([cli, f"{'dc' if double else ('rc' if button == 'right' else 'c')}:"
+                   f"{int(x)},{int(y)}"], "click")
 
     def scroll(win: Win, amount: int) -> None:
         # cliclick has no wheel verb, so page keys stand in. Documented rather
@@ -581,7 +672,7 @@ elif OS == "Darwin":
         return run_utf8(["pbpaste"])
 
     def set_clipboard(text: str) -> None:
-        subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
+        feed_clipboard(["pbcopy"], text)
 
     PASTE_CHORD = "cmd+v"
 
@@ -625,7 +716,11 @@ else:
     def list_windows() -> list[Win]:
         _guard()
         xdo = need("xdotool", "sudo apt install xdotool")
-        ids = run([xdo, "search", "--onlyvisible", "--name", ".*"]).stdout.split()
+        found = run([xdo, "search", "--onlyvisible", "--name", ".*"])
+        # Exit 1 with nothing on stderr is "no matches". Anything said is a real failure.
+        if found.returncode != 0 and found.stderr.strip():
+            die("LIST_FAILED", found.stderr.strip()[:300])
+        ids = found.stdout.split()
         out = []
         for wid in ids:
             name = run([xdo, "getwindowname", wid]).stdout.strip()
@@ -659,8 +754,8 @@ else:
         pass  # GNOME/KDE focus-stealing prevention cannot be defeated from here
 
     def type_text(text: str) -> None:
-        run([need("xdotool", "sudo apt install xdotool"),
-             "type", "--clearmodifiers", "--delay", "12", "--", text])
+        must([need("xdotool", "sudo apt install xdotool"),
+              "type", "--clearmodifiers", "--delay", "12", "--", text], "type the text")
 
     XK = {"enter": "Return", "return": "Return", "esc": "Escape",
           "escape": "Escape", "tab": "Tab", "space": "space",
@@ -672,27 +767,33 @@ else:
           # substitution in most shells, so it needs a word form.
           "backtick": "grave", "grave": "grave", "minus": "minus",
           "equals": "equal", "comma": "comma", "period": "period",
-          "slash": "slash", "semicolon": "semicolon"}
+          "slash": "slash", "semicolon": "semicolon",
+          **{f"f{n}": f"F{n}" for n in range(1, 13)}}
 
     def send_chord(keys: str) -> None:
         parts = [XK.get(k.strip().lower(), k.strip())
                  for k in keys.split("+") if k.strip()]
-        run([need("xdotool", "sudo apt install xdotool"),
-             "key", "--clearmodifiers", "+".join(parts)])
+        r = must([need("xdotool", "sudo apt install xdotool"),
+                  "key", "--clearmodifiers", "+".join(parts)], f"send {keys}")
+        # xdotool reports a key name it does not know and still exits 0.
+        if "No such key name" in r.stderr:
+            die("BAD_KEY", f"xdotool does not know a key in {keys!r}",
+                ["Known names: " + ", ".join(sorted(XK)) + ", or an X keysym name."])
 
     def move_click(x: int, y: int, button: str = "left", double: bool = False) -> None:
         xdo = need("xdotool", "sudo apt install xdotool")
-        run([xdo, "mousemove", str(int(x)), str(int(y))])
-        run([xdo, "click", "--repeat", "2" if double else "1",
-             "3" if button == "right" else "1"])
+        must([xdo, "mousemove", str(int(x)), str(int(y))], "move the pointer")
+        must([xdo, "click", "--repeat", "2" if double else "1",
+              "3" if button == "right" else "1"], "click")
 
     def scroll(win: Win, amount: int) -> None:
         xdo = need("xdotool", "sudo apt install xdotool")
         # Buttons 4 and 5 are delivered to the window under the POINTER, so the
         # pointer has to be over the target first or the scroll lands elsewhere.
-        run([xdo, "mousemove", str(win.x + win.w // 2), str(win.y + win.h // 2)])
-        run([xdo, "click", "--repeat", str(max(1, abs(int(amount)))),
-             "4" if amount > 0 else "5"])
+        must([xdo, "mousemove", str(win.x + win.w // 2), str(win.y + win.h // 2)],
+             "move the pointer")
+        must([xdo, "click", "--repeat", str(max(1, abs(int(amount)))),
+              "4" if amount > 0 else "5"], "scroll")
 
     def _clip() -> str:
         return shutil.which("xclip") or need("xsel", "sudo apt install xclip")
@@ -701,6 +802,13 @@ else:
         t = _clip()
         # -selection clipboard is not optional: X11 has several selections and the
         # default is PRIMARY (middle-click), not the one Ctrl+V reads.
+        if t.endswith("xclip"):
+            # Asked for text while the clipboard holds a picture, xclip hands over the
+            # picture's bytes. Written back as text, those would pass for a restore.
+            kinds = run([t, "-selection", "clipboard", "-o", "-t", "TARGETS"]).stdout.split()
+            if not any(k in ("UTF8_STRING", "STRING", "TEXT") or k.startswith("text/plain")
+                       for k in kinds):
+                return ""
         args = ([t, "-selection", "clipboard", "-o"] if t.endswith("xclip")
                 else [t, "--clipboard", "--output"])
         # UTF-8 explicitly: under LANG=C locale decoding would corrupt this, and
@@ -711,7 +819,7 @@ else:
         t = _clip()
         args = ([t, "-selection", "clipboard"] if t.endswith("xclip")
                 else [t, "--clipboard", "--input"])
-        subprocess.run(args, input=text.encode("utf-8"), check=True)
+        feed_clipboard(args, text)
 
     PASTE_CHORD = "ctrl+v"
 
@@ -917,12 +1025,45 @@ def act_paste(a) -> None:
     else:
         die("NO_PAYLOAD", "paste needs --file or --text")
 
+    # Focus BEFORE touching the clipboard. A refused focus then leaves no trace; the
+    # other order leaves the payload, which can be a password, on the clipboard of
+    # somebody whose own copy is gone.
+    win = focus(a.title, wid=a.id)
+
     # The clipboard belongs to the human. Borrow it and give it back.
     try:
         saved = get_clipboard()
     except Exception:
-        saved = None
+        saved = ""
 
+    try:
+        _paste(win, payload)
+        log(f"PASTE {len(payload)} chars into {a.title!r}")
+        print(f"PASTED {len(payload)} chars verbatim (no Enter sent)")
+    finally:
+        # Whatever happened above, including a refusal.
+        if not a.keep_clipboard:
+            _give_back(saved)
+
+
+def _give_back(saved: str) -> None:
+    """Put the user's text back, and say so only when there was text to put back."""
+    try:
+        set_clipboard(saved)
+        back = get_clipboard().replace("\r\n", "\n").rstrip("\n")
+        ok = back == saved.replace("\r\n", "\n").rstrip("\n")
+    except (Exception, SystemExit):
+        ok = False
+    if not ok:
+        print("CLIPBOARD_RESTORE_FAILED (the payload may still be on the clipboard)")
+    elif saved:
+        print("CLIPBOARD_RESTORED")
+    else:
+        print("CLIPBOARD_NOT_RESTORED: it held no text beforehand. If it held a picture or")
+        print("  files, that copy is gone: tell the user. The payload has been cleared.")
+
+
+def _paste(win: Win, payload: str) -> None:
     set_clipboard(payload)
     time.sleep(0.2)
 
@@ -937,18 +1078,12 @@ def act_paste(a) -> None:
             ["Nothing was pasted. Retry; if it repeats, another application is",
              "holding the clipboard open."])
 
-    focus(a.title, wid=a.id)
+    # Preparing the clipboard took time, so the focus check from before it is stale.
+    if not same_window(win):
+        die("FOCUS_LOST", "the foreground changed while the clipboard was being prepared.",
+            ["Nothing was pasted. Retry."])
     send_chord(PASTE_CHORD)
     time.sleep(0.6)
-    log(f"PASTE {len(payload)} chars into {a.title!r}")
-    print(f"PASTED {len(payload)} chars verbatim (no Enter sent)")
-
-    if saved is not None and not a.keep_clipboard:
-        try:
-            set_clipboard(saved)
-            print("CLIPBOARD_RESTORED")
-        except Exception:
-            print("CLIPBOARD_RESTORE_FAILED (the payload is still on the clipboard)")
 
 
 def act_click(a) -> None:

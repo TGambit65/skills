@@ -122,13 +122,13 @@ python scripts/screenctl.py <action> [args]
 | `focus` | `--title` | Restores, foregrounds, then proves it by window identity |
 | `shot` | `--title --out [--max-width 1280]` | Foregrounds first, then captures the window only |
 | `type` | `--title --text` | Refuses newlines. No Enter sent |
-| `paste` | `--title` + `--file`\|`--text` | Clipboard, verified, then restored. No Enter sent |
+| `paste` | `--title` + `--file`\|`--text` | Focuses first, then borrows the clipboard and gives it back. No Enter sent. `CLIPBOARD_NOT_RESTORED` means a copied picture or file was lost: tell the user |
 | `key` | `--title --keys` | Named keys and chords: `enter`, `esc`, `ctrl+shift+p`, `cmd+v` |
 | `click` | `--title --x --y [--double\|--right]` | Screen coordinates. See the mapping note below |
 | `scroll` | `--title --amount` | Positive scrolls up. Moves the pointer onto the window first: a wheel event goes to whatever is under the mouse, not to the focused window |
 
 Exit codes: 0 ok, 1 refused, with the reason (`NOT_FOUND`, `AMBIGUOUS`,
-`FOCUS_FAILED`, ...) as the first token. Every action appends one line to
+`FOCUS_FAILED`, `SEND_FAILED`, ...) as the first token. Every action appends one line to
 `~/.screenctl/actions.log`.
 
 **Use `paste`, not `type`, for anything that must arrive verbatim.** Pasting is one
@@ -150,6 +150,8 @@ about to be submitted.
 its own window mid-run (a terminal becomes `claude`, then `Claude Code`, then the
 session's own summary). Take the handle from `list` once and use it throughout.
 Handles do not survive the window closing, which is why titles remain the default.
+On macOS a handle written `App#0` instead of `App@1234` is only a position in the
+window order and changes when any window is raised: list again before each use.
 
 **There is no `move` action, and arranging windows is a keyboard job.** Nothing
 here resizes or repositions a window directly. Use the window manager instead. On

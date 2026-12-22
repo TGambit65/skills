@@ -14,11 +14,17 @@ is the failure that looks like a crash on someone else's laptop.
 from __future__ import annotations
 
 import ast
+import contextlib
+import importlib.util
+import io
 import os
 import pathlib
+import platform
 import struct
+import subprocess
 import sys
 import tempfile
+import types
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -283,6 +289,156 @@ for label, names in branches.items():
     check(f"backend {label.split(':')[0]} defines the full API", sorted(missing), [])
 
 truthy("every backend defines PASTE_CHORD", src.count("PASTE_CHORD = ") >= 3)
+
+
+# --------------------------------------------------------------------------
+# Input that the operating system refuses, and the borrowed clipboard
+# --------------------------------------------------------------------------
+# The macOS and Linux branches are loaded with their platform forced and every
+# external command faked. That proves which command is sent and what happens when it
+# fails. It does not prove a real Mac accepts it.
+
+def load(system: str):
+    """screenctl as it would import on `system`, whatever machine this is."""
+    real = platform.system
+    platform.system = lambda: system
+    try:
+        spec = importlib.util.spec_from_file_location(f"screenctl_{system}", sc.__file__)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod          # @dataclass looks its module up here
+        spec.loader.exec_module(mod)
+    finally:
+        platform.system = real
+    mod.log = lambda msg: None
+    mod.need = lambda binary, install: binary
+    mod.time = types.SimpleNamespace(sleep=lambda s: None)
+    return mod
+
+
+def outcome(fn, *args) -> tuple[int, str]:
+    """(exit code, what it printed). 0 when it returned normally."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            fn(*args)
+            code = 0
+        except SystemExit as e:
+            code = int(e.code or 0)
+    return code, buf.getvalue()
+
+
+def fake_run(calls, code=0, out="", err=""):
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, code, out, err)
+    return run
+
+
+mac, lin = load("Darwin"), load("Linux")
+
+# Keys that produce no character must go by key code. `keystroke` takes text only.
+for name, code in (("escape", 53), ("esc", 53), ("up", 126), ("down", 125), ("home", 115),
+                   ("end", 119), ("pagedown", 121), ("f5", 96), ("enter", 36), ("tab", 48)):
+    calls: list = []
+    mac.run = fake_run(calls)
+    check(f"macOS {name} exits 0", outcome(mac.send_chord, name)[0], 0)
+    truthy(f"macOS {name} is key code {code}", calls and f"to key code {code}" in calls[-1][-1])
+calls = []
+mac.run = fake_run(calls)
+outcome(mac.send_chord, "cmd+shift+p")
+truthy("macOS letters still use keystroke with modifiers",
+       'keystroke "p" using {command down, shift down}' in calls[-1][-1])
+calls.clear()
+check("macOS refuses a key name it does not know", outcome(mac.send_chord, "hoome")[0], 1)
+check("and sends nothing", calls, [])
+
+# A refused send is a failure, on every action that sends.
+mac.run = fake_run([], 1, "", "System Events got an error: not allowed to send keystrokes")
+lin.run = fake_run([], 1, "", "Can't open display")
+W = mac.Win("Code@7", "t", 0, 0, 10, 10)
+for label, fn, args in (
+        ("macOS key", mac.send_chord, ("enter",)), ("macOS type", mac.type_text, ("hi",)),
+        ("macOS click", mac.move_click, (1, 1)), ("Linux key", lin.send_chord, ("enter",)),
+        ("Linux type", lin.type_text, ("s3cret",)), ("Linux click", lin.move_click, (1, 1)),
+        ("Linux scroll", lin.scroll, (W, 1))):
+    code, said = outcome(fn, *args)
+    check(f"{label}: a refused send exits 1", code, 1)
+    truthy(f"{label}: and says SEND_FAILED", "SEND_FAILED" in said)
+    truthy(f"{label}: without repeating the text", "s3cret" not in said)
+lin.run = fake_run([], 0, "", "(symbol) No such key name 'hoome'. Ignoring it.")
+check("Linux refuses a key name xdotool ignores", outcome(lin.send_chord, "hoome")[0], 1)
+
+# Two windows of one app: the handle survives a change of order, and the frontmost
+# WINDOW is compared, not just the application that owns it.
+sep = "\x01"
+listing = "\n".join([sep.join(["Code@7", "a - Code", "0", "0", "800", "600", "1"]),
+                     sep.join(["Code@9", "b - Code", "50", "50", "800", "600", "0"])])
+mac.run = fake_run([], 0, listing)
+wins = {w.id: w for w in mac.list_windows()}
+check("macOS handles come from the window server", sorted(wins), ["Code@7", "Code@9"])
+target = wins.get("Code@7", W)
+calls = []
+mac.run = fake_run(calls)
+mac.raise_window(target)
+truthy("macOS raises the window at its current place in the order",
+       "of window 2" in calls[-1][-1])
+for front, want in (("Code\n0,0,800,600\na - Code", True),
+                    ("Code\n50,50,800,600\nb - Code", False),
+                    ("Code\n0,0,800,600\na (unsaved) - Code", True),
+                    ("Mail\n0,0,800,600\na - Code", False)):
+    mac.run = fake_run([], 0, front + "\n")
+    check(f"macOS same_window with {front!r} in front", mac.same_window(target), want)
+
+
+# A picture on the clipboard is not text, however readily xclip prints its bytes.
+lin._clip = lambda: "xclip"
+lin.run_utf8 = lambda cmd, **kw: "\ufffdPNG"
+lin.run = fake_run([], 0, "TARGETS\nimage/png\n")
+check("Linux: a copied picture reads as no text", lin.get_clipboard(), "")
+lin.run = fake_run([], 0, "TARGETS\nUTF8_STRING\n")
+check("Linux: copied text is read", lin.get_clipboard(), "\ufffdPNG")
+
+
+def paste_with(board: str, focus_ok=True, still_there=True, chord_ok=True) -> tuple:
+    """Run `paste` against an in-memory clipboard. Returns (code, said, board, order)."""
+    m, state, order = load("Linux"), {"board": board}, []
+
+    def focus(title, settle=0.45, wid=None):
+        order.append("focus")
+        return W if focus_ok else m.die("FOCUS_FAILED", "no")
+
+    def put(text):
+        order.append("set")
+        state["board"] = text
+
+    def chord(keys):
+        order.append("chord")
+        if not chord_ok:
+            m.die("SEND_FAILED", "no")
+
+    m.focus, m.set_clipboard, m.send_chord = focus, put, chord
+    m.get_clipboard = lambda: state["board"]
+    m.same_window = lambda w: still_there
+    code, said = outcome(m.act_paste, types.SimpleNamespace(
+        title="t", id=None, file=None, text="payload", keep_clipboard=False))
+    return code, said, state["board"], order
+
+
+code, said, board, order = paste_with("mine", focus_ok=False)
+check("paste with no focus exits 1", code, 1)
+check("paste with no focus never touches the clipboard", (board, "set" in order), ("mine", False))
+code, said, board, order = paste_with("mine")
+check("paste restores the user's text", (code, board), (0, "mine"))
+truthy("and says so", "CLIPBOARD_RESTORED" in said)
+code, said, board, order = paste_with("mine", chord_ok=False)
+check("a failed paste still restores", (code, board), (1, "mine"))
+code, said, board, order = paste_with("mine", still_there=False)
+check("focus lost while preparing: nothing pasted, clipboard restored",
+      (code, board, "chord" in order), (1, "mine", False))
+code, said, board, order = paste_with("")
+check("a clipboard with no text is cleared", (code, board), (0, ""))
+truthy("and is not reported as restored",
+       "CLIPBOARD_NOT_RESTORED" in said and "CLIPBOARD_RESTORED\n" not in said)
 
 
 # --------------------------------------------------------------------------
