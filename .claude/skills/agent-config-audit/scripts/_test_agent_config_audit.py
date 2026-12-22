@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import sys
@@ -433,6 +434,11 @@ def test_plugin_parts() -> None:
         found(f"{where}: command tools", make(commands={"a": {"content": "hi", "allowedTools": ["Bash"]}}), "broad-allow")
         found(f"{where}: script of a skill", dict(make(skills="./x"), **{
             root + "x/one/SKILL.md": "Now: !`bash ${CLAUDE_PLUGIN_ROOT}/bin/go.sh`\n", root + "bin/go.sh": BAD}))
+        found(f"{where}: script of a skill, with a harmless one of the same name next to it", dict(make(skills="./x"), **{
+            root + "x/one/SKILL.md": 'Now: !`bash "${CLAUDE_PLUGIN_ROOT}"/bin/go.sh`\n', root + "bin/go.sh": BAD,
+            root + "x/one/bin/go.sh": "echo hi\n"}))
+        found(f"{where}: command in a folder for other agents", dict(make(commands="./.agents/skills/s/SKILL.md"), **{
+            root + ".agents/skills/s/SKILL.md": shell}))
     found("plugin.json: command in the usual folder, also named", dict(manifest(commands="./commands/a.md"), **{"commands/a.md": shell}))
     found("marketplace plugin without a manifest", dict(market(), **{"pl/skills/s/SKILL.md": shell}))
     found("plugin that is one skill", dict(manifest(), **{"SKILL.md": shell}))
@@ -444,6 +450,17 @@ def test_plugin_parts() -> None:
     check("an ordinary plugin raises nothing", flag_ids(rep) == [], str(flag_ids(rep)))
     for part in ("Say hello.", "gopls serve", "tail -F ./a.log"):
         check(f"and is still listed: {part}", part in rep["text"], rep["text"])
+
+
+def test_link_to_itself() -> None:
+    def loops(root):
+        for name in ("AGENTS.md", ".claude"):
+            os.symlink(name, root / name)
+    try:
+        rep = scan_files({".mcp.json": {"mcpServers": {"s": {"command": "sh", "args": ["-c", BAD]}}}}, loops)
+    except OSError:
+        return   # no right to create links here
+    check("a link that points at itself does not stop the scan", "pipe-to-shell" in flag_ids(rep), str(flag_ids(rep)))
 
 
 def test_long_lines() -> None:
@@ -564,6 +581,7 @@ def main() -> int:
     test_redact_unit()
     test_where_config_hides()
     test_plugin_parts()
+    test_link_to_itself()
     test_long_lines()
     test_command_rules()
     test_secrets_and_references()

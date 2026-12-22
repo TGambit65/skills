@@ -111,6 +111,11 @@ def main() -> int:
         check("a link out of the snapshot is reported, not followed",
               "link not followed" in r.stderr and "config-symlink" in r.stdout, r.stdout + r.stderr)
 
+        long = git(repo, "mktree", stdin=f"100644 blob {blob}\t{'n' * 300}\n".encode())
+        r = scan(repo, git(repo, "commit-tree", long, "-m", "long"), tmp)
+        check("a file that cannot be written here stops the scan", r.returncode == 2 and r.stdout == ""
+              and "cannot write" in r.stderr, f"{r.returncode} {r.stderr}")
+
         gone = repo / ".git" / "objects" / blob[:2] / blob[2:]
         gone.chmod(0o644)
         gone.unlink()

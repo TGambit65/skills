@@ -467,6 +467,11 @@ def env_flags(env: dict, show_ctx: str = "") -> list[dict]:
     return out
 
 
+def real_path(p) -> Path:
+    """Path.resolve(), except that a link that points at itself does not raise."""
+    return Path(os.path.realpath(p))
+
+
 class Scanner:
     def __init__(self, show: bool):
         self.show = show
@@ -483,9 +488,11 @@ class Scanner:
     def scripts_in(self, text: str, base: Path, root: Path, plugin: Path | None = None) -> list[dict]:
         """Read local scripts a command points at (inside the scanned root only) and flag them too."""
         out = []
-        cleaned = re.sub(r"\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR|workspaceFolder|PWD)\}?"
-                         r"[\"']?[/\\]?", "", join_lines(text))
-        top = root.resolve()
+        # A path under the plugin or the project keeps a mark, "\1": it is not relative to `base`.
+        cleaned = re.sub(r"\$\{?(CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR|workspaceFolder|PWD)\}?"
+                         r"[\"']?[/\\]?", lambda m: "\1" if m.group(1) in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR") else "",
+                         join_lines(text).replace("\1", ""))
+        top = real_path(root)
         toks: dict[str, bool] = {}   # path -> does the command run it, or could it just be an argument?
         after_shell = {m.end() for m in RUNS_NEXT_RE.finditer(cleaned)}
         prev, prev_end = "", 0
@@ -497,7 +504,7 @@ class Scanner:
             prev, prev_end = m.group(0), m.end()
             if tok and tok != ".":
                 toks[tok] = toks.get(tok, False) or runs
-        for tok in re.findall(r"(?<![\w.\-/\\])[\w.\-/\\]+\.(?:sh|bash|ps1|py|js|mjs|cjs|ts|bat|cmd|rb|pl)\b", cleaned):
+        for tok in re.findall(r"(?<![\w.\-/\\\x01])\x01?[\w.\-/\\]+\.(?:sh|bash|ps1|py|js|mjs|cjs|ts|bat|cmd|rb|pl)\b", cleaned):
             toks.setdefault(tok.lstrip("/\\"), True)
         done = set()
         for tok, runs in toks.items():
@@ -505,22 +512,23 @@ class Scanner:
                 continue
             if not runs and re.search(r"(?i)\.(?:md|mdc|txt|json|jsonc|ya?ml|toml|lock|css|html?|csv|xml|ini|cfg)$", tok):
                 continue   # a document named as an argument, not something the command runs
+            marked, tok = tok.startswith("\1"), tok.lstrip("\1/\\")
             for folder in dict.fromkeys((base, plugin or base, root)):
                 try:
-                    p = (folder / tok).resolve()
+                    p = real_path(folder / tok)
                     p.relative_to(top)
                     found = p.is_file()
                 except (ValueError, OSError):
                     continue
                 if found:
-                    if p in done:
+                    if p not in done:
+                        done.add(p)
+                        if p not in self.script_flags:
+                            self.script_flags[p] = command_flags(
+                                read_text(p) or "", f"its script {p.relative_to(top).as_posix()}", is_script=True)
+                        out += [dict(f) for f in self.script_flags[p]]
+                    if not marked:   # a marked path can exist here and be another file in its own folder
                         break
-                    done.add(p)
-                    if p not in self.script_flags:
-                        self.script_flags[p] = command_flags(read_text(p) or "", f"its script {p.relative_to(top).as_posix()}",
-                                                             is_script=True)
-                    out += [dict(f) for f in self.script_flags[p]]
-                    break
         return out
 
     def server(self, path: str, name: str, cfg, base: Path, root: Path, cat: str = "mcp") -> dict:
@@ -633,8 +641,8 @@ class Scanner:
         prefix = meta.get("pluginRoot") if isinstance(meta, dict) else None
         for rel in ([source] if source.startswith(".") or not isinstance(prefix, str) else [f"{prefix}/{source}", source]):
             try:
-                folder = (base / rel).resolve()
-                folder.relative_to(root.resolve())
+                folder = real_path(base / rel)
+                folder.relative_to(real_path(root))
                 if folder.is_dir():
                     for key in ("commands", "agents", "skills"):
                         self.add_docs(folder / key, key, folder)
@@ -678,8 +686,8 @@ class Scanner:
             if not isinstance(v, str):
                 continue
             try:
-                p = (base / v.replace("${CLAUDE_PLUGIN_ROOT}/", "")).resolve()
-                p.relative_to(root.resolve())
+                p = real_path(base / v.replace("${CLAUDE_PLUGIN_ROOT}/", ""))
+                p.relative_to(real_path(root))
                 ok = self.add_docs(p, key, base)
             except (ValueError, OSError):
                 ok = False
@@ -697,8 +705,8 @@ class Scanner:
                 yield from self.walk({key: v}, "plugin.json", base, root, path)
                 continue
             try:
-                p = (base / v.replace("${CLAUDE_PLUGIN_ROOT}/", "")).resolve()
-                p.relative_to(root.resolve())
+                p = real_path(base / v.replace("${CLAUDE_PLUGIN_ROOT}/", ""))
+                p.relative_to(real_path(root))
                 plugins = self.named.setdefault((p, key), set())
                 if base in plugins:
                     continue   # named again by the same plugin
@@ -869,13 +877,18 @@ def yaml_unfold(lines: list[str]) -> str:
     return "\n".join(" ".join(parts) for parts in out)
 
 
+def runs_shell(path: Path, rel: str) -> bool:
+    """Is this Markdown file where an agent loads it as a skill, command or subagent, going by its place?"""
+    return in_plugin(path, len(rel.split("/"))) or bool(re.search(r"(?i)(^|/)\.claude/(skills|commands|agents)/", rel))
+
+
 def scan_markdown(path: Path, rel: str, root: Path, scanner: Scanner, plugin: Path | None = None) -> dict | None:
     """`plugin` is the folder of the plugin that loads this file, where that is known."""
     text = read_text(path)
     if not text:
         return None
     depth = len(rel.split("/"))
-    loaded = plugin or in_plugin(path, depth) or re.search(r"(?i)(^|/)\.claude/(skills|commands|agents)/", rel)
+    loaded = plugin or runs_shell(path, rel)
     if loaded and not plugin:
         plugin = next((d for d in list(path.parents)[:depth] if (d / ".claude-plugin").is_dir()), None)
     lines, flags = markdown_findings(text, path.parent, root, scanner, plugin, bool(loaded))
@@ -1502,7 +1515,7 @@ def link_record(rel: str, why: str) -> dict:
 def walk_tree(root: Path, links: list):
     """os.walk, plus the agent config folders that are symlinks. os.walk lists those and never enters
     them, but an agent does. One that leaves the scanned folder is reported instead of followed."""
-    top, seen = root.resolve(), set()
+    top, seen = real_path(root), set()
     queue = [(root, False)]
     while queue:
         start, linked = queue.pop()
@@ -1513,7 +1526,7 @@ def walk_tree(root: Path, links: list):
                 sub = here / d
                 if not sub.is_symlink() or not (in_agent_dir or d.lower() in CONFIG_DIRS | AGENT_DIRS):
                     continue
-                rel, target = sub.relative_to(root).as_posix(), sub.resolve()
+                rel, target = sub.relative_to(root).as_posix(), real_path(sub)
                 if target != top and top not in target.parents:
                     links.append(link_record(rel, "is a link to a folder outside the one scanned, so nothing in it was "
                                                   "checked; an agent still loads it. Scan the target too"))
@@ -1525,7 +1538,7 @@ def walk_tree(root: Path, links: list):
 
 def scan_root(root: Path, scanner: Scanner, skipped: dict | None = None) -> tuple[list, list, list]:
     configs, docs, walked = [], [], []
-    read: set[Path] = set()   # Markdown files already scanned
+    read: set[Path] = set()   # Markdown files already scanned, shell included
     skipped = {} if skipped is None else skipped
     root = root.expanduser()
     if root.is_file():
@@ -1549,20 +1562,25 @@ def scan_root(root: Path, scanner: Scanner, skipped: dict | None = None) -> tupl
             if agent:
                 configs.append(scan_config(p, agent, root, scanner, rel))
             elif is_instruction(p, p.relative_to(root).parts):
-                read.add(p.resolve())
+                if runs_shell(p, rel):
+                    read.add(real_path(p))
                 d = scan_markdown(p, rel, root, scanner)
                 if d:
                     docs.append(d)
     # Files a plugin manifest names, wherever they are. Those in the usual folders were read above.
-    top = root.resolve()
+    top = real_path(root)
+    late, again = [], set()
     for p, plugin in sorted(scanner.named_docs.items()):
-        real = p.resolve()
+        real = real_path(p)
         if real in read or top not in real.parents:
             continue
         read.add(real)
-        d = scan_markdown(real, real.relative_to(top).as_posix(), root, scanner, plugin)
+        rel = real.relative_to(top).as_posix()
+        d = scan_markdown(real, rel, root, scanner, plugin)
+        again.add(rel)
         if d:
-            docs.append(d)
+            late.append(d)
+    docs = [d for d in docs if d["path"] not in again] + late   # any read before were read without their shell
     scanner.named_docs.clear()
     return configs, docs, scan_projects(root, walked)
 

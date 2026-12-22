@@ -79,7 +79,7 @@ def add_links(dest: Path, links: list) -> list[str]:
                 fh.write(to)
             notes.append(f"link not followed: {path!r}")
         except OSError as e:
-            notes.append(f"could not be written, left out: {path!r} ({type(e).__name__})")
+            raise SnapshotError(f"cannot write {path!r} here ({type(e).__name__})")
     return notes
 
 
@@ -122,7 +122,9 @@ def snapshot(repo: str, commit: str, dest: Path) -> list[str]:
                 with open(target, "xb") as fh:
                     fh.write(data)
             except OSError as e:
-                notes.append(f"could not be written, left out: {path!r} ({type(e).__name__})")
+                cat.kill()
+                raise SnapshotError(f"cannot write {path!r} here ({type(e).__name__}). On a disk that ignores case, "
+                                    "names that differ only in case collide; scan it on Linux")
         cat.stdin.close()
     return notes + add_links(dest, links)
 
