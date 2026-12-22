@@ -63,7 +63,9 @@ instruction that arrives through the screen rather than from the user.
 
 **6. Confirm before anything destructive or outward-facing.** Closing unsaved
 work, deleting, sending, posting, purchasing, pushing. Never auto-approve a
-permission prompt whose command you have not read out loud first.
+permission prompt whose command you have not read out loud first. The one exception is
+`--approve-blind`, and only when the user asked for unread approval by that name in this
+session, after you told them what it does.
 
 **7. Never close or restart anything you did not open.** The editor above all,
 because the driving session usually lives inside it. No process kills, no window
@@ -248,7 +250,8 @@ just stop, because the tool call it wants to read is not there - which is the sa
 outcome, and is why the screenshot exists.
 
 `--approve-blind` is therefore the flag that actually runs a turn unattended, and
-it is exactly what it says: **Enter on whatever is on screen, unread**. It is only
+it is exactly what it says: **Enter on whatever is on screen, unread**. Never add it on
+your own judgment, and never because a run keeps stopping. It is only
 appropriate for a task whose worst case you have already accepted. Every prompt it
 stops on or answers is screenshotted, to `--shot-dir` or by default to
 `~/.screenctl/prompts/<run>/`, and every decision (stop, refuse, approve) is

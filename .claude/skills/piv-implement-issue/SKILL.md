@@ -2,7 +2,7 @@
 name: piv-implement-issue
 description: "Implements a GitHub issue fix from its piv-investigate-issue RCA: drift check, fix branch, regression test, validation, PASS/FAIL report. Use after the RCA exists to \"fix issue N\" or \"implement the fix\"."
 argument-hint: [github-issue-id]
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(git status:*), Bash(git diff:*), Bash(git log:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch --show-current:*), Bash(git symbolic-ref:*), Bash(git remote show origin:*), Bash(git worktree list:*), Bash(git checkout -b:*), Bash(git switch -c:*), Bash(gh issue view:*), Bash(ruff:*), Bash(mypy:*), Bash(pytest:*), Bash(npm:*), Bash(bun:*), Bash(uv run:*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(git status:*), Bash(git diff:*), Bash(git log:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch --show-current:*), Bash(git symbolic-ref:*), Bash(git remote show origin:*), Bash(git worktree list:*), Bash(git checkout -b:*), Bash(git switch -c:*), Bash(gh issue view:*)
 ---
 
 # Implement Issue Fix: GitHub Issue #$ARGUMENTS
@@ -14,9 +14,9 @@ allowed-tools: Read, Write, Edit, Grep, Glob, Bash(git status:*), Bash(git diff:
 - RCA document exists at `docs/issues/issue-$ARGUMENTS.md`
 - GitHub CLI installed and authenticated (optional, for context and status updates)
 
-`allowed-tools` pre-approves read-only git, branch creation, `gh issue view`, and the common Python/JS runners
-(ruff, mypy, pytest, npm, bun, uv). Other stacks' lint/type/test commands prompt the first time each runs — add them
-to your project's permission settings before running this skill unattended. Anything with external side effects (`gh issue comment`/`edit`, pushes) prompts.
+`allowed-tools` pre-approves read-only git, branch creation and `gh issue view`. Test, lint and package commands
+(`pytest`, `npm`, `uv run`, …) run whatever code the project or the issue put there, so each prompts the first time. Add
+the exact ones you trust to your project's permission settings before running this skill unattended. Anything with external side effects (`gh issue comment`/`edit`, pushes) prompts.
 
 ## RCA Document to Reference
 

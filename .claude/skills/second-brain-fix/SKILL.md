@@ -49,11 +49,21 @@ where the notes live, then, in that folder, run `git rev-parse --show-toplevel`.
   On a clear yes, proceed and do not raise it again. On silence or anything ambiguous, stop.
   An unanswered question is not permission.
 
-Never resolve this by copying the notes folder somewhere else (rule 6).
+Never resolve this by copying the notes folder somewhere else (rule 7).
 
 **Then check the write path.** If `CLAUDE.md` (or `AGENTS.md`, or the system prompt) does not
 yet carry the state/event rule from the audit's phase 7, add it before the first batch and say
 why: fixing four hundred lines under a write path that can only append buys about a month.
+
+## Skip memory that a tool manages
+
+Some memory tools verify their files, so an edit made by hand hides the record instead of correcting it. Before building
+the batch list, look for `.agent-memory/` in the notes folder, in every folder under it, and in the folders above it. The
+folder that contains it belongs to Agent Memory, together with the `MEMORY.md` and `memory/` beside it.
+
+Never edit, convert, annotate, move or commit those files, even when the findings list them. Leave them out of every batch,
+mark their line in the findings `SKIPPED: managed by Agent Memory`, and tell the user which corrections to make through
+that tool's own propose and approve steps. Treat any other tool that keeps hashes or an index of its notes the same way.
 
 ## The argument
 
@@ -233,6 +243,7 @@ stale claims verbatim. Keep that name, or keep the file outside the notes folder
    the owner carries its reason on the line itself.
 4. **Never edit or delete a `## Log` entry.**
 5. **A date is a claim that the value was checked.** A line you only moved keeps its own date.
-6. **Never copy the notes folder as a backup.** Git, or an informed no. Nothing else.
-7. **Stop when the always-loaded surface has nothing contradicted.** An archive full of old
+6. **Never edit files a memory tool manages** (see above). A correct line it refuses to load is a lost line.
+7. **Never copy the notes folder as a backup.** Git, or an informed no. Nothing else.
+8. **Stop when the always-loaded surface has nothing contradicted.** An archive full of old
    pages is history, not rot.

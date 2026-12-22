@@ -37,9 +37,9 @@ gh pr checkout {N}
 ## Phase 2 — Load the context (so you review against the right bar)
 
 - **`CLAUDE.md`** + any `.claude/references/` — the project's standards are the review rubric.
-- **The implementation report** (if `piv-implement` wrote one — `.claude/reports/<slug>-report.md` (feature branches) or `.claude/reports/issue-<N>-report.md` (fix branches; the `issue-<N>-report.md`, where
-  `<slug>` is the head branch minus its `feature/` prefix; otherwise list `.claude/reports/` and pick the match)
-  + its plan: read the **`## Deviations from the plan`** section. A documented deviation is an *intentional
+- **The implementation report** (if `piv-implement` wrote one — `.claude/reports/<slug>-report.md` (feature branches) or `.claude/reports/issue-<N>-report.md` (fix branches), where
+  `<slug>` is the head branch minus its `feature/` prefix; otherwise list `.claude/reports/` and pick the match),
+  plus its plan: read the **`## Deviations from the plan`** section. A documented deviation is an *intentional
   decision*, **not** an issue — only flag *undocumented* divergences. (No report? Review normally and note its
   absence.)
 - The PR's own intent (title/body): what problem it claims to solve.

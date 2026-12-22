@@ -1,6 +1,6 @@
 ---
 name: piv-validate
-description: Runs the project's tests, type checks and lint and returns one PASS/FAIL verdict. Use before committing or opening a PR to confirm zero regressions. Use before committing, before opening a PR, or after finishing a chunk of work.
+description: Runs the project's tests, type checks and lint and returns one PASS/FAIL verdict. Use before committing, before opening a PR, or after finishing a chunk of work.
 ---
 
 # Validate

@@ -262,15 +262,16 @@ This RCA document should be used by the `piv-implement-issue` skill.
 3. Run the `piv-commit` skill after implementation complete
 ```
 
-## Post the summary to the issue
+## Offer to post the summary to the issue
 
-After writing the doc, post a short version as a GitHub comment — an audit trail, and so the fix can be
-triggered/tracked from the issue itself:
+A short version as a GitHub comment leaves an audit trail and lets the fix be tracked from the issue itself. Other people
+see it as the user's own words, so show the user the exact text, name the repository, and post it only after they agree:
 ```bash
 gh issue comment $ARGUMENTS --body "<title · the Assessment table (severity/complexity/confidence + one-line reasons) · root cause in 1–2 lines · reproduction status · files to change · next: /piv-implement-issue $ARGUMENTS>"
 ```
-Ask first if the repo is public and the RCA describes a security weakness, or if the user asked for a local-only
-investigation. If `gh` is not authenticated, skip and say so.
+If the RCA describes a security weakness and the repo is public, recommend a private report instead. In a run with nobody
+to ask, or a local-only investigation, do not post: put the text in your final report. If `gh` is not authenticated, skip
+and say so.
 
 ## Edge cases
 

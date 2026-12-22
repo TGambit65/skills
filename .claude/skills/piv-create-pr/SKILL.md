@@ -45,7 +45,7 @@ git log origin/{base}..HEAD --oneline
   specifics live; this skill stays general.
 - Commits: `git log origin/{base}..HEAD --pretty=format:"- %s"`
 - Files: `git diff --stat origin/{base}..HEAD`
-- **Implementation report** (if `piv-implement` wrote one — `.claude/reports/<slug>-report.md` (feature branches) or `.claude/reports/issue-<N>-report.md` (fix branches; the `issue-<N>-report.md`): pull the summary,
+- **Implementation report** (if `piv-implement` wrote one — `.claude/reports/<slug>-report.md` (feature branches) or `.claude/reports/issue-<N>-report.md` (fix branches)): pull the summary,
   its **Validation results**, and the **Deviations from the plan** (these belong in the PR body — they tell the
   reviewer what was intentional). No report → say so in the body; don't invent validation results.
 - Linked ticket / issue: look for `ACC-…`, `#123`, `Fixes #…` in the commits/branch name.
