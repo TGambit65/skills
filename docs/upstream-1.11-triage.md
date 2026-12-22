@@ -5,9 +5,9 @@ PR #7 merged `coleam00/skills` 1.11.0 into this fork and brought in four skills:
 37 Major, 52 Minor, 10 Trivial, none Critical. This file records what became of the 37 Major ones.
 
 **Result: all 37 describe real behaviour. 32 are confirmed as written, 5 are real but overstated or a
-deliberate trade-off, none is a false alarm.** Ten are fixed: F32 by PR #8, and F04 to F10, F14 and F22 by PR #10.
-The other 27 are open. This record is meant to be merged after those two PRs; until they are merged, their fixes are
-not on `main`. The tables describe the code as it was at the upstream merge, before any fix.
+deliberate trade-off, none is a false alarm.** All 37 are fixed: F32 by PR #8, F04 to F10, F14
+and F22 by PR #10, and the other 27 in 1.13.3, together with the findings of a later adversarial review. The tables
+describe the code as it was at the upstream merge, before any fix.
 
 Every finding except F32 is in code or text that came from upstream, at merge commit `5c5ce46`.
 
