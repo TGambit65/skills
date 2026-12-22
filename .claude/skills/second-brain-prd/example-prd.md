@@ -151,10 +151,11 @@ AlexBrain/Memory/drafts/{active,sent,expired}/
 - Hooks read JSON from stdin. Common fields: `session_id`, `transcript_path`, `cwd`, `hook_event_name`. SessionStart adds `source` (`startup`, `resume`, `clear`, `compact`, `fork`). PreCompact adds `trigger` (`manual`, `auto`) and `custom_instructions`. SessionEnd adds `reason`.
 - **`session-start.ts`** injects `SOUL.md`, `USER.md`, `MEMORY.md`, and the last two daily logs. If `BOOTSTRAP.md` exists it injects that too, or deletes it when `status: complete`. Plain stdout becomes agent context, so a stray `console.log` pollutes every session. Send diagnostics to stderr. Skip injection when `CLAUDE_INVOKED_BY` is set, because SDK scripts assemble their own context.
 - **SessionEnd has a 1.5 second default budget.** Set `"timeout": 10` as above, which raises it, and do no slow work in the hook. Node starts a `.ts` file in about 85 ms here.
-- **Flush hooks** read the tail of the JSONL at `transcript_path`, keep user and assistant text, write it to `.claude/data/tmp/flush-<session_id>.md`, spawn the flush, and exit:
+- **Flush hooks** read the JSONL at `transcript_path` from the position saved for this session in `flush-state.json` (its start if there is none) up to its current end, keep user and assistant text, write it to `.claude/data/tmp/flush-<session_id>.md`, spawn the flush, and exit:
 
   ```ts
-  spawn(process.execPath, [flushScript, contextFile], {
+  // endOffset: the size of the transcript, in bytes, when the hook read it
+  spawn(process.execPath, [flushScript, contextFile, transcriptPath, String(endOffset)], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -178,7 +179,7 @@ AlexBrain/Memory/drafts/{active,sent,expired}/
   ```
 
   `allowedTools` only auto-approves and does not restrict. `env` replaces the subprocess environment, so always spread `process.env`. `settingSources` defaults to all sources when omitted.
-- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It records how far into each session's transcript it has flushed in `.claude/data/state/flush-state.json`, updates that position only after the bullets are written or the answer was `FLUSH_OK`, and starts the next flush there. If nothing was added since, it skips. A time limit is not enough: it would drop what was said between a pre-compaction flush and a session end seconds later. It deletes its temp file when done.
+- The flush decides which decisions, lessons, and facts are worth saving and appends bullets to `AlexBrain/Memory/daily/YYYY-MM-DD.md`, or returns `FLUSH_OK`. It records how far into each session's transcript it has flushed in `.claude/data/state/flush-state.json`, sets that position to the `endOffset` it was given only after the bullets are written or the answer was `FLUSH_OK`, and starts the next flush there. If nothing was added since, it skips. A time limit is not enough: it would drop what was said between a pre-compaction flush and a session end seconds later. It deletes its temp file when done.
 - Read the answer from the final message: `m.type === "result"`, then `m.subtype === "success"` gives `m.result` and `m.total_cost_usd`. Other subtypes (`error_max_turns`, `error_during_execution`, `error_max_budget_usd`) carry `m.errors`.
 - **Long prompts go over stdin.** Windows limits argv to about 32K characters. Pass an async iterable to `prompt` for anything built from integration data:
 
@@ -638,7 +639,7 @@ Required for Local + VPS. Daily logs are written concurrently by the heartbeat, 
   Memory/daily/*.md merge=concat-both
   ```
 
-- **Driver script `.claude/scripts/git-merge-concat.ts`:** takes ancestor, local, and remote paths (`%O %A %B`), uses remote as the base, appends the lines a diff from ancestor to local adds, writes the result to `%A`, and exits 0. Do not skip a line because remote already has the same text: two machines can log identical lines for two different events.
+- **Driver script `.claude/scripts/git-merge-concat.ts`:** takes ancestor, local, and remote paths (`%O %A %B`), uses remote as the base, appends the lines a diff from ancestor to local adds, writes the result to `%A`, and exits 0. Do not skip a line because remote already has the same text: two machines can log identical lines for two different events. Every line a script logs starts with the time to the second and the name of the machine: if both machines add exactly the same text, Git sees two identical files and never runs the driver, and one of the two events is gone.
 - **Register on each machine, from inside `AlexBrain/`.** Git runs drivers from the vault root and cannot read this setting from the repo, so use an absolute path:
 
   ```bash

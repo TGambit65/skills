@@ -91,7 +91,8 @@ tool name(s) (e.g. `"Bash"`, `"Edit|Write"`, `"mcp__.*"`); empty/`"*"` means eve
   works, tries to stop again, is blocked again - a loop. Do not simply exit 0 when `stop_hook_active` is true: then
   one blocked stop is all the user gets, and the agent can finish on red at its second try. Run the check every
   time, count the blocks in a row in a small per-session file under the temp folder (start over when
-  `stop_hook_active` is false), and after 5 let it stop with `exit 1` and a message that the check still fails.
+  `stop_hook_active` is false; for `SubagentStop`, one file per `agent_id`, because subagents share the session and
+  would reset each other's count), and after 5 let it stop with `exit 1` and a message that the check still fails.
   Claude Code overrides the hook at 8 blocks in a row, so keep the limit below that. If the count cannot be saved,
   do not block.
 
