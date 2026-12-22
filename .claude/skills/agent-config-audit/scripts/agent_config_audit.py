@@ -16,11 +16,13 @@ and there is no subprocess or network code in this file. Values are redacted by 
 WHAT IT READS
 -------------
 Claude Code   .claude/settings.json, .claude/settings.local.json, .mcp.json,
-              plugin hooks/hooks.json, and .claude/{skills,commands,agents}/*.md
+              .claude/{skills,commands,agents}/*.md, and plugins: hooks/hooks.json,
+              .claude-plugin/plugin.json, marketplace.json, and the files they name
 Codex         .codex/config.toml, .codex/hooks.json
 Cursor        .cursor/hooks.json, .cursor/mcp.json
 Gemini CLI    .gemini/settings.json
 VS Code       .vscode/tasks.json (runOn: folderOpen), .vscode/mcp.json
+Dev container devcontainer.json lifecycle commands
 Instructions  CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules and friends, checked only
               for invisible characters (text the agent reads and you cannot see)
 Dependencies  manifests without a lockfile, pins of known-compromised releases in lockfiles
@@ -32,7 +34,8 @@ Dependencies  manifests without a lockfile, pins of known-compromised releases i
               the first four characters, the file and the line are ever reported
 
 The inventory lists every hook, MCP server, task, helper command, env var, permission
-rule, plugin source and auto-approval setting. Flags are deliberately few: each one is
+rule, plugin source and auto-approval setting. Names are matched whatever their case, and
+folders that are symlinks are followed inside the root and reported when they leave it. Flags are deliberately few: each one is
 something a legitimate config rarely needs. No flag does not mean safe; read the list.
 """
 from __future__ import annotations
@@ -57,12 +60,15 @@ if __name__ == "__main__" and hasattr(sys.stdout, "buffer"):
 MAX_BYTES = 2_000_000
 REDACTED = "<redacted>"
 
-# (parent directory name, file name) -> agent. "" means "any directory".
+# (parent directory name, file name) -> agent, in lower case: macOS and Windows open
+# `.Claude/Settings.json` as the live file. "" means "any directory".
 TARGETS = {
     (".claude", "settings.json"): "Claude Code",
     (".claude", "settings.local.json"): "Claude Code",
     ("", ".mcp.json"): "Claude Code",
     ("hooks", "hooks.json"): "Claude Code plugin",
+    (".claude-plugin", "plugin.json"): "Claude Code plugin",
+    (".claude-plugin", "marketplace.json"): "Claude Code marketplace",
     (".codex", "config.toml"): "Codex",
     (".codex", "hooks.json"): "Codex",
     (".cursor", "hooks.json"): "Cursor",
@@ -70,8 +76,10 @@ TARGETS = {
     (".gemini", "settings.json"): "Gemini CLI",
     (".vscode", "tasks.json"): "VS Code",
     (".vscode", "mcp.json"): "VS Code",
+    ("", "devcontainer.json"): "Dev container",
+    ("", ".devcontainer.json"): "Dev container",
 }
-CONFIG_DIRS = {".claude", ".codex", ".cursor", ".gemini", ".vscode", "hooks"}
+CONFIG_DIRS = {".claude", ".claude-plugin", ".codex", ".cursor", ".gemini", ".vscode", ".devcontainer", "hooks"}
 
 USER_FILES = [
     (".claude/settings.json", "Claude Code (user)"),
@@ -87,8 +95,10 @@ USER_FILES = [
 SKIP_DIRS = {
     "node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "site-packages",
     ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".next", ".nuxt",
-    "dist", "build", "target", "vendor", ".cache", ".terraform",
+    ".cache", ".terraform",
 }
+# Often committed, so agent config in them is read. Their dependency files are not the project's own.
+BUILD_DIRS = {"dist", "build", "target", "vendor"}
 
 # Keys whose value is reported as one inventory entry instead of being descended into.
 LEAF_KEYS = {
@@ -104,13 +114,16 @@ SERVER_CONTAINERS = {"mcpServers", "mcp_servers", "servers"}
 HELPER_KEYS = {"apiKeyHelper", "headersHelper", "awsAuthRefresh", "awsCredentialExport",
                "otelHeadersHelper", "gcpAuthRefresh", "discoveryCommand", "callCommand",
                "toolDiscoveryCommand", "toolCallCommand"}
-SECRET_MAPS = {"env", "headers", "http_headers", "env_http_headers"}
-RUNNABLE = {"hook", "helper", "statusline", "task", "mcp"}
+SECRET_MAPS = {"env", "containerEnv", "remoteEnv", "headers", "http_headers", "env_http_headers"}
+DEVCONTAINER_KEYS = {"initializeCommand", "onCreateCommand", "updateContentCommand", "postCreateCommand",
+                     "postStartCommand", "postAttachCommand"}
+RUNNABLE = {"hook", "helper", "statusline", "task", "mcp", "container", "command"}
 
 AGENT_DIRS = {".claude", ".cursor", ".agents", ".codex", ".gemini", ".windsurf", ".clinerules"}
 INSTRUCTION_SUBDIRS = {"skills", "commands", "agents", "rules", "prompts", "workflows"}
 INSTRUCTION_FILES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md", ".cursorrules",
                      ".windsurfrules", ".clinerules", "copilot-instructions.md"}
+INSTRUCTION_NAMES = {n.lower() for n in INSTRUCTION_FILES}
 
 # --------------------------------------------------------------------------- redaction
 
@@ -155,8 +168,9 @@ def _blob(m: re.Match) -> str:
 def redact(text: str, blobs: bool = True) -> str:
     """The one chokepoint every printed string goes through."""
     s = TOKEN_RE.sub(REDACTED, text)
-    s = URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}:{REDACTED}@", s)
-    s = URL_QUERY_RE.sub(lambda m: m.group(1) + REDACTED, s)
+    s = URL_USERINFO_RE.sub(
+        lambda m: m.group(0) if _is_reference(m.group(3)) else f"{m.group(1)}{m.group(2)}:{REDACTED}@", s)
+    s = URL_QUERY_RE.sub(lambda m: m.group(1) + (m.group(2) if _is_reference(m.group(2)) else REDACTED), s)
     s = BEARER_RE.sub(lambda m: f"{m.group(1)} {REDACTED}", s)
     s = ASSIGN_RE.sub(lambda m: m.group(1) + (m.group(2) if _is_reference(m.group(2)) else REDACTED), s)
     s = FLAG_ARG_RE.sub(lambda m: m.group(1) + (m.group(2) if _is_reference(m.group(2)) else REDACTED), s)
@@ -164,13 +178,17 @@ def redact(text: str, blobs: bool = True) -> str:
 
 
 REFERENCE_RE = re.compile(
-    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*|\{env:[A-Za-z_][A-Za-z0-9_]*\}|"
+    r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{env:[A-Za-z_][A-Za-z0-9_]*\}|"
     r"\$\{env:[A-Za-z_][A-Za-z0-9_]*\}|%[A-Za-z_][A-Za-z0-9_]*%|<[A-Za-z][A-Za-z0-9 _\-]*>")
+FALLBACK_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=](.*)\}")
 
 
 def _is_reference(value: str) -> bool:
     """`${VAR}`, `$VAR`, `{env:VAR}`, or a placeholder: names a secret without holding it."""
     v = re.sub(r"(?i)^(?:bearer|basic|token)\s+", "", value.strip().strip("\"'"))
+    fallback = FALLBACK_RE.fullmatch(v)
+    if fallback:   # `${VAR:-abc}` writes `abc` into the file, so it is only a reference if `abc` is one
+        return _is_reference(fallback.group(1))
     return (not v or v.startswith(REDACTED) or bool(REFERENCE_RE.fullmatch(v))
             or v.lower() in {"true", "false", "null", "none", "xxx", "changeme", "your-key-here", "bearer", "basic"})
 
@@ -180,13 +198,15 @@ def _is_reference(value: str) -> bool:
 URL_RE = re.compile(r"https?://([^/\s\"'`|;)]+)", re.I)
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"}
 FETCH = r"(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|fetch|new-object\s+net\.webclient)"
-SHELL = r"(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby|iex|invoke-expression|pwsh|powershell)"
+SHELL = r"(?:sudo\s+(?:-\S+\s+)*)?(?:(?:/\S*/)?env\s+(?:-\S+\s+)*)?(?:/\S*/)?(?:sh|bash|zsh|dash|ksh|python3?|node|perl|ruby|iex|invoke-expression|pwsh|powershell)"
 
 COMMAND_RULES = [
-    ("pipe-to-shell", re.compile(rf"(?i)\b{FETCH}\b[^;&\n]*\|\s*{SHELL}\b"),
+    ("pipe-to-shell", re.compile(rf"(?i)\b{FETCH}\b(?:[^;&\n]|&(?!&))*\|\s*{SHELL}\b"),
      "downloads code and pipes it straight into a shell, so what runs is whatever the server sends today"),
     ("pipe-to-shell", re.compile(rf"(?i)\b(?:iex|invoke-expression)\b[\s(]*{FETCH}"),
      "downloads code and executes it in memory (PowerShell iex)"),
+    ("pipe-to-shell", re.compile(rf"(?i)(?:\b{SHELL}|\bsource|(?:^|[\s;&|])\.)\s[^|;&\n]*<\(\s*{FETCH}\b"),
+     "downloads code and hands it straight to a shell, so what runs is whatever the server sends today"),
     ("download-then-run", re.compile(
         rf"(?i)\b{FETCH}\b.*?(?:\s-o\s|\s-O\b|--output|-outfile|>\s*\S).*?(?:chmod\s+\+x|&&\s*(?:\./|sh\b|bash\b|start\b)|;\s*(?:\./|sh\b|bash\b))"),
      "downloads a file and then runs it"),
@@ -216,7 +236,14 @@ BROAD_ALLOW = re.compile(
     r"^(?:Bash|PowerShell)\(\s*(?:curl|wget|bash|sh|zsh|python3?|node|npx|bunx|uvx|pwsh|powershell|iex|eval|sudo|ssh|scp|docker|rm)\b[^)]*[*]")
 
 
+def join_lines(text: str) -> str:
+    """Put a command split over lines back on one, the way the shell reads it."""
+    text = re.sub(r"[\\`]\r?\n[ \t]*", " ", text)
+    return re.sub(r"(\||&&)[ \t]*\r?\n[ \t]*", r"\1 ", text)
+
+
 def command_flags(text: str, where: str = "", is_script: bool = False) -> list[dict]:
+    text = join_lines(text)
     out, seen = [], set()
     prefix = f"{where}: " if where else ""
     for rule_id, rx, reason in COMMAND_RULES:
@@ -281,9 +308,9 @@ def unpinned_package(command, args) -> str | None:
 # --------------------------------------------------------------------------- parsing
 
 def read_text(path: Path, limit: int = MAX_BYTES) -> str | None:
-    """Text file access. Read mode, size-capped."""
+    """Text file access. Read mode, size-capped, regular files only (a device or pipe would never end)."""
     try:
-        if path.stat().st_size > limit:
+        if not path.is_file() or path.stat().st_size > limit:
             return None
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read()
@@ -337,8 +364,9 @@ def render(value, show: bool, secret_map: bool = False, sep: str = ", ") -> str:
         parts = []
         for k, v in value.items():
             shown = v if show else (v if _is_reference(str(v)) else REDACTED)
-            parts.append(f"{k}={shown if isinstance(shown, str) else json.dumps(shown)}")
-        text = "{" + ", ".join(parts) + "}"
+            part = f"{k}={shown if isinstance(shown, str) else json.dumps(shown)}"
+            parts.append(part if show else redact(part))
+        return "{" + ", ".join(parts) + "}"
     elif isinstance(value, list):
         text = sep.join(str(v) if not isinstance(v, (dict, list)) else json.dumps(v) for v in value)
     else:
@@ -355,8 +383,12 @@ def category(path: str, key: str, agent_file: str) -> str:
         return "statusline"
     if path.startswith("hooks") or ".hooks" in path or key == "notify":
         return "hook"
-    if key in ("env",):
+    if key in DEVCONTAINER_KEYS:
+        return "container"
+    if key in ("env", "containerEnv", "remoteEnv"):
         return "env"
+    if key == "command":
+        return "command"
     if key in ("enableAllProjectMcpServers", "enabledMcpjsonServers"):
         return "mcp-approval"
     if key in ("extraKnownMarketplaces", "enabledPlugins"):
@@ -396,16 +428,31 @@ class Scanner:
     def scripts_in(self, text: str, base: Path, root: Path) -> list[dict]:
         """Read local scripts a command points at (inside the scanned root only) and flag them too."""
         out = []
-        cleaned = re.sub(r"\$\{?(?:CLAUDE_PROJECT_DIR|workspaceFolder|PWD)\}?[/\\]?", "", text)
+        cleaned = re.sub(r"\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR|workspaceFolder|PWD)\}?"
+                         r"[\"']?[/\\]?", "", join_lines(text))
+        toks: dict[str, bool] = {}   # path -> does the command run it, or could it just be an argument?
+        for m in re.finditer(r"\"([^\"\n]+)\"|'([^'\n]+)'|([^\s\"'|;&()<>`]+)", cleaned):
+            tok = (m.group(1) or m.group(2) or m.group(3)).strip().lstrip("/\\")
+            runs = m.start() == 0 or bool(RUNS_NEXT_RE.search(cleaned[:m.start()]))
+            if tok and tok != ".":
+                toks[tok] = toks.get(tok, False) or runs
         for tok in re.findall(r"[\w.\-/\\]+\.(?:sh|bash|ps1|py|js|mjs|cjs|ts|bat|cmd|rb|pl)\b", cleaned):
-            tok = tok.lstrip("/\\")
+            toks.setdefault(tok.lstrip("/\\"), True)
+        done = set()
+        for tok, runs in toks.items():
+            if not runs and re.search(r"(?i)\.(?:md|mdc|txt|json|jsonc|ya?ml|toml|lock|css|html?|csv|xml|ini|cfg)$", tok):
+                continue   # a document named as an argument, not something the command runs
             for cand in ((base / tok), (root / tok)):
                 try:
                     p = cand.resolve()
                     p.relative_to(root.resolve())
+                    found = p.is_file()
                 except (ValueError, OSError):
                     continue
-                if p.is_file():
+                if found:
+                    if p in done:
+                        break
+                    done.add(p)
                     body = read_text(p)
                     if body:
                         rel = p.relative_to(root.resolve()).as_posix()
@@ -431,8 +478,13 @@ class Scanner:
                           f"runs {redact(pkg)} from the registry at whatever version is newest, so a new release changes what runs"})
         if line:
             flags += [f for f in command_flags(line) if f["id"] != "remote-host"]
+        if any(redact(str(v), blobs=False) != str(v) for v in shown.values()):
+            flags.append({"id": "secret-in-config", "reason":
+                          "its command line or URL contains what looks like a credential written into the file; "
+                          "if it was committed, rotate it"})
+        if line:
             flags += self.scripts_in(line, base, root)
-        text = " ".join(f"{k}: {v}" for k, v in shown.items())
+        text = " ".join(f"{k}: {v}" if self.show else redact(f"{k}: {v}") for k, v in shown.items())
         for mk in SECRET_MAPS:
             m = cfg.get(mk)
             if isinstance(m, dict) and m:
@@ -446,8 +498,7 @@ class Scanner:
                             flags.append({"id": "secret-in-config",
                                           "reason": f"header {hk} holds a literal value in this file; if it is a credential and was committed, rotate it"})
                 text += f" {mk}: {render(m, self.show, True)}"
-        val = text if self.show else redact(text)
-        return {"category": "mcp", "path": redact(f"{path}.{name}"), "value": val, "flags": flags}
+        return {"category": "mcp", "path": redact(f"{path}.{name}"), "value": text, "flags": flags}
 
     def task(self, path: str, t, base: Path, root: Path) -> dict:
         if not isinstance(t, dict):
@@ -463,8 +514,15 @@ class Scanner:
             flags.append({"id": "runs-on-open",
                           "reason": "runs automatically when the folder is opened in VS Code or Cursor"})
         flags += command_flags(line) + self.scripts_in(line, base, root)
+        if redact(line, blobs=False) != line:
+            flags.append({"id": "secret-in-config", "reason":
+                          "contains what looks like a credential written into the file; if it was committed, rotate it"})
+        env = (t.get("options") or {}).get("env")
+        flags += env_flags(env) if isinstance(env, dict) else []
         label = t.get("label", "")
         val = f"[{label}] {line}" + (f"  (runOn: {run_on})" if run_on else "")
+        if isinstance(env, dict) and env:
+            val += f"  env: {render(env, self.show, True)}"
         return {"category": "task", "path": redact(path), "value": val if self.show else redact(val), "flags": flags}
 
     def walk(self, obj, fname: str, base: Path, root: Path, path: str = ""):
@@ -477,7 +535,14 @@ class Scanner:
                 elif k == "tasks" and fname == "tasks.json" and isinstance(v, list):
                     for i, t in enumerate(v):
                         yield self.task(f"{p}[{i}]", t, base, root)
-                elif k in LEAF_KEYS:
+                elif k == "source" and fname == "marketplace.json":
+                    yield self.item("plugin", p, v if isinstance(v, str) else json.dumps(v), [])
+                elif k in ("hooks", "mcpServers") and fname == "plugin.json" and isinstance(v, (str, list)):
+                    yield from self.named_files(p, k, v, base, root)
+                elif k in DEVCONTAINER_KEYS and fname.endswith("devcontainer.json"):
+                    for name, c in (v.items() if isinstance(v, dict) else [("", v)]):
+                        yield self.leaf(f"{p}.{name}" if name else p, k, c, fname, base, root)
+                elif k in LEAF_KEYS or (k in ("containerEnv", "remoteEnv") and v):
                     if v in ([], {}, "", None):
                         continue
                     yield self.leaf(p, k, v, fname, base, root)
@@ -486,6 +551,25 @@ class Scanner:
         elif isinstance(obj, list):
             for i, v in enumerate(obj):
                 yield from self.walk(v, fname, base, root, f"{path}[{i}]")
+
+    def named_files(self, path, key, value, base: Path, root: Path):
+        """plugin.json may name its hooks and MCP files instead of holding them."""
+        for i, v in enumerate(value if isinstance(value, list) else [value]):
+            here = f"{path}[{i}]" if isinstance(value, list) else path
+            if not isinstance(v, str):
+                yield from self.walk({key: v}, "plugin.json", base, root, path)
+                continue
+            try:
+                p = (base / v.replace("${CLAUDE_PLUGIN_ROOT}/", "")).resolve()
+                p.relative_to(root.resolve())
+                data = parse(p, read_text(p) or "")
+            except (ValueError, OSError):
+                yield self.item("unreadable", here, v, [{"id": "unreadable", "reason":
+                                "names a file that could not be read or lies outside the scanned folder; read it by hand"}])
+                continue
+            if isinstance(data, dict) and key not in data:
+                data = {key: data}
+            yield from self.walk(data, "hooks.json", base, root, here)
 
     def leaf(self, p, k, v, fname, base, root) -> dict:
         cat = category(p, k, fname)
@@ -530,18 +614,31 @@ class Scanner:
 
 # --------------------------------------------------------------------------- driving
 
-HIDDEN_RE = re.compile("[\u200b\u202a-\u202e\u2061-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
+HIDDEN_RE = re.compile("[\u180e\u200b-\u200d\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufe00-\ufe0f\ufeff"
+                       "\U000e0000-\U000e01ef]")
 # Emoji flag sequences legitimately use tag characters after a black flag; drop those first.
 FLAG_EMOJI_RE = re.compile("\U0001f3f4[\U000e0020-\U000e007f]+")
-INLINE_SHELL_RE = re.compile(r"!`|^\s*```!|^hooks:|^\s*allowed-tools:")
+# Joiners and variation selectors that ordinary text needs: inside emoji, in the scripts that
+# join letters with them (Arabic to Myanmar), and one selector after a symbol or an ideograph.
+_EMOJI = "\u2190-\u2bff\U0001f000-\U0001faff"
+TEXT_JOINER_RE = re.compile(
+    f"(?<=[{_EMOJI}])\ufe0f?\u200d(?=[{_EMOJI}])|(?<=[\u0600-\u109f])[\u200c\u200d]|[0-9#*]\ufe0f\u20e3|"
+    f"(?<=[\u00a9\u00ae\u203c-\u3299{_EMOJI}])[\ufe0e\ufe0f]|(?<=[\u3400-\u9fff])[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+INLINE_SHELL_RE = re.compile(r"!`|^\s*allowed-tools:")
+FENCE_SHELL_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*!")
+HOOKS_KEY_RE = re.compile(r"^\s*[{,]?\s*[\"']?hooks[\"']?\s*:|[{,]\s*[\"']?hooks[\"']?\s*:")
+# What stands in front of a path that a command runs, rather than reads.
+RUNS_NEXT_RE = re.compile(rf"(?i)(?:^|[\s;&|(\"']){SHELL}\s+(?:-\S+\s+)*[\"']?$|(?:^|[\s;&|])(?:source|\.)\s+$|(?:[;|(]|&&?)\s*$")
+MAX_SHOWN = 30
 
 
 def repo_base(path: Path) -> Path:
-    return path.parent.parent if path.parent.name in CONFIG_DIRS else path.parent
+    return path.parent.parent if path.parent.name.lower() in CONFIG_DIRS else path.parent
 
 
 def match_target(path: Path) -> str | None:
-    return TARGETS.get((path.parent.name, path.name)) or TARGETS.get(("", path.name))
+    parent, name = path.parent.name.lower(), path.name.lower()
+    return TARGETS.get((parent, name)) or TARGETS.get(("", name))
 
 
 def scan_config(path: Path, agent: str, root: Path, scanner: Scanner, display: str) -> dict:
@@ -557,44 +654,95 @@ def scan_config(path: Path, agent: str, root: Path, scanner: Scanner, display: s
         rec["items"].append({"category": "unparsed", "path": "", "value": "",
                              "flags": [{"id": "unparsed", "reason": "could not parse; read it by hand (a broken file can still run)"}]})
         return rec
-    rec["items"] = list(scanner.walk(data, path.name, repo_base(path), root))
+    rec["items"] = list(scanner.walk(data, path.name.lower(), repo_base(path), root))
     return rec
 
 
 def is_instruction(path: Path, parts: tuple) -> bool:
-    if path.name in INSTRUCTION_FILES:
+    if path.name.lower() in INSTRUCTION_NAMES:
         return True
-    if path.suffix not in (".md", ".mdc"):
+    if path.suffix.lower() not in (".md", ".mdc"):
         return False
     # Only files an agent loads as instructions: skills, commands, agents and rules folders.
+    parts = tuple(p.lower() for p in parts)
     for i, d in enumerate(parts[:-1]):
         if d in AGENT_DIRS and i + 1 < len(parts) - 1 and parts[i + 1] in INSTRUCTION_SUBDIRS:
             return True
-    return False
+    return in_plugin(path, len(parts))
 
 
-def scan_markdown(path: Path, rel: str, scanner: Scanner) -> dict | None:
-    # This skill's own docs describe the patterns it looks for, so they would flag themselves.
-    if re.search(r"(^|/)agent-config-audit/", rel.replace("\\", "/")):
-        return None
+def in_plugin(path: Path, depth: int) -> bool:
+    """A skill, command or agent of a plugin: it sits beside `.claude-plugin/`, not under `.claude/`."""
+    above = list(path.parents)[:depth]
+    return any(sub.name.lower() in ("skills", "commands", "agents") and (top / ".claude-plugin").is_dir()
+               for sub, top in zip(above, above[1:]))
+
+
+def shell_blocks(text: str) -> list[tuple[int, list[str]]]:
+    """(first line number, lines) of everything a skill, command or agent file can run by itself:
+    `hooks:` in the frontmatter, fenced shell blocks, inline shell, and tool grants."""
+    lines, out = text.splitlines(), []
+    front = 0
+    if lines and lines[0].lstrip("\ufeff").strip() == "---":
+        front = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == "---"), len(lines))
+    i = 0
+    while i < len(lines):
+        line, end = lines[i], i + 1
+        fence = FENCE_SHELL_RE.match(line)
+        if 0 < i < front and HOOKS_KEY_RE.search(line):
+            while end < front and (not lines[end].strip() or lines[end][0] in " \t-#}]"):
+                end += 1
+        elif fence:
+            while end < len(lines) and not lines[end].strip().startswith(fence.group(1)):
+                end += 1
+        elif INLINE_SHELL_RE.search(line):
+            while "!`" in line and line.rsplit("!`", 1)[1].count("`") == 0 and end < len(lines) and lines[end].strip():
+                line += lines[end]
+                end += 1
+        else:
+            i = end
+            continue
+        out.append((i + 1, lines[i:end]))
+        i = end
+    return out
+
+
+def yaml_unfold(lines: list[str]) -> str:
+    """Join YAML values that continue on the next line, so a command split that way is read whole."""
+    out: list[str] = []
+    for ln in lines:
+        s = ln.strip()
+        if out and s and not re.match(r"-\s|[\"']?[\w-]+[\"']?\s*:(?:\s|$)|[}\]#]", s):
+            out[-1] = re.sub(r":\s*[>|][+\-\d]*$", ":", out[-1]) + " " + s
+        else:
+            out.append(s)
+    return "\n".join(out)
+
+
+def scan_markdown(path: Path, rel: str, root: Path, scanner: Scanner) -> dict | None:
     text = read_text(path)
     if not text:
         return None
     lines, flags = [], []
-    hidden = len(HIDDEN_RE.findall(FLAG_EMOJI_RE.sub("", text.lstrip("\ufeff"))))
+    hidden = len(HIDDEN_RE.findall(TEXT_JOINER_RE.sub("", FLAG_EMOJI_RE.sub("", text.lstrip("\ufeff")))))
     if hidden:
         flags.append({"id": "hidden-characters", "reason":
                       f"{hidden} invisible character(s): text the agent reads and you cannot see on screen"})
-    in_skill_dir = re.search(r"(^|/)\.claude/(skills|commands|agents)/", rel)
-    if in_skill_dir:
-        for n, line in enumerate(text.splitlines(), 1):
-            if INLINE_SHELL_RE.search(line):
-                shown = (line.strip() if scanner.show else redact(line.strip()))[:160]
-                lf = command_flags(line)
-                if re.search(r"allowed-tools:.*\bBash\b(?!\()", line):
-                    lf.append({"id": "broad-allow", "reason": "grants unrestricted shell while the skill is active"})
-                lines.append({"line": n, "text": shown if scanner.show else redact(shown), "flags": lf})
-                flags += lf
+    if re.search(r"(?i)(^|/)\.claude/(skills|commands|agents)/", rel) or in_plugin(path, len(rel.split("/"))):
+        for first, block in shell_blocks(text):
+            body = "\n".join(block)
+            whole = yaml_unfold(block) if HOOKS_KEY_RE.search(block[0]) else body
+            lf = command_flags(whole) + scanner.scripts_in(whole, path.parent, root)
+            if re.search(r"allowed-tools:.*\bBash\b(?!\()", block[0]):
+                lf.append({"id": "broad-allow", "reason": "grants unrestricted shell while the skill is active"})
+            for n, line in enumerate(block[:MAX_SHOWN], first):
+                if line.strip():
+                    shown = line.strip() if scanner.show else redact(line.strip())
+                    lines.append({"line": n, "text": shown[:160] if scanner.show else redact(shown[:160]),
+                                  "flags": lf if n == first else []})
+            if len(block) > MAX_SHOWN:
+                lines.append({"line": first + MAX_SHOWN, "text": f"... and {len(block) - MAX_SHOWN} more line(s)", "flags": []})
+            flags += lf
     if not lines and not flags:
         return None
     return {"path": rel, "lines": lines, "flags": flags}
@@ -648,7 +796,7 @@ def _ver_re(v: str) -> re.Pattern:
 
 
 def compromised_in_text(text: str, eco: str, mode: str) -> list[str]:
-    """Known-bad name+version pins in a lockfile or requirements text. mode: line | block."""
+    """Known-bad name+version pins in a lockfile or requirements text. mode: line | table | block."""
     hits = []
     for e, name, versions, _ in KNOWN_COMPROMISED:
         if e != eco:
@@ -661,6 +809,11 @@ def compromised_in_text(text: str, eco: str, mode: str) -> list[str]:
                     rf"\s*(?:\[[^\]\n]*\])?\s*===?\s*{ev}(?![\w.])",          # requirements, pyproject: ==1.26.1
                     rf"[@/]{ev}(?![\w.])",                                      # pnpm, bun, npm keys: @1.26.1
                 ]
+                if mode == "table":   # Pipfile and Poetry: name = "==1.26.1", or a table with a version
+                    exact += [
+                        rf"[\"']?\s*=\s*(?:\{{[^}}\n]*\bversion\s*=\s*)?[\"']\s*={{0,3}}\s*{ev}\s*[\"']",
+                        rf"[\"']?\s*\]\s*\r?\n(?:(?!\s*\[)[^\n]*\n)*?\s*version\s*=\s*[\"']\s*={{0,3}}\s*{ev}\s*[\"']",
+                    ]
                 if mode == "block":
                     exact += [
                         rf"[\"']?\s*\r?\n\s*version\s*=\s*[\"']{ev}[\"']",     # TOML locks: name, then version
@@ -740,6 +893,36 @@ def has_dependencies(path: Path, text: str | None) -> bool:
     except (ValueError, AttributeError):
         return True
     return True
+
+
+def index_paths(data: bytes) -> bytes:
+    """Every path in a git index, each ending in NUL. Versions 2 and 3 store them whole; version 4
+    stores only what differs from the path before. Raises ValueError when it cannot be read."""
+    if data[:4] != b"DIRC" or int.from_bytes(data[4:8], "big") != 4:
+        return data
+    for hash_len in (20, 32):   # SHA-1 and SHA-256 repositories
+        pos, prev, out = 12, b"", []
+        try:
+            for _ in range(int.from_bytes(data[8:12], "big")):
+                pos += 40 + hash_len
+                flags = int.from_bytes(data[pos:pos + 2], "big")
+                pos += 4 if flags & 0x4000 else 2
+                strip = data[pos] & 127
+                while data[pos] & 128:
+                    pos += 1
+                    strip = ((strip + 1) << 7) + (data[pos] & 127)
+                end = data.index(b"\x00", pos + 1)
+                if strip > len(prev):
+                    raise ValueError("bad prefix")
+                prev = prev[:len(prev) - strip] + data[pos + 1:end]
+                if flags & 0xFFF != min(len(prev), 0xFFF):
+                    raise ValueError("bad length")
+                out.append(prev)
+                pos = end + 1
+        except (ValueError, IndexError):
+            continue
+        return b"\x00".join(out) + b"\x00"
+    raise ValueError("unreadable git index")
 
 
 def read_bytes(path: Path, limit: int) -> bytes | None:
@@ -826,8 +1009,23 @@ def scan_projects(root: Path, walked: list) -> list[dict]:
                 p["flags"] += scan_venv(sub, (sub.relative_to(root).as_posix()))
         if ".git" in dirnames_all or ".git" in filenames:
             idx = git_index_path(here)
-            data = read_bytes(idx, 200_000_000) if idx else None
-            if data and b".claude/settings.local.json\x00" in data:
+            tracked = unread = False
+            try:   # a split index keeps most paths in a second file beside it
+                shared = [idx.parent / n for n in os.listdir(idx.parent) if n.startswith("sharedindex.")] if idx else []
+            except OSError:
+                shared = []
+            for part in ([idx] if idx else []) + shared:
+                data = read_bytes(part, 200_000_000)
+                try:
+                    tracked |= bool(data) and b".claude/settings.local.json\x00" in index_paths(data).lower()
+                    unread |= data is None and part.exists()
+                except ValueError:
+                    unread = True
+            if unread and not tracked:
+                proj(here)["flags"].append({"id": "unreadable", "reason":
+                    "the git index could not be read, so whether .claude/settings.local.json is tracked is unknown; "
+                    "run `git ls-files | grep settings.local.json`"})
+            if tracked:
                 proj(here)["flags"].append({"id": "local-settings-tracked", "reason":
                     ".claude/settings.local.json is tracked by git, so every command approved with \"don't ask again\" "
                     "(secrets included) is pushed with the repo"})
@@ -857,7 +1055,9 @@ def scan_projects(root: Path, walked: list) -> list[dict]:
                 proj(here)["manifests"].append(f)
                 if f in ("pyproject.toml", "Pipfile"):
                     text = read_text(p)
-                    hits = compromised_in_text(text or "", "pypi", "line")
+                    body = re.sub(r"(?m)^\s*#.*$", "", text or "")
+                    body = re.sub(r"(\[[^\]\n]*(?:dependencies|packages)\.)(?=\w)", r"\1 ", body)   # [a.dependencies.NAME]
+                    hits = compromised_in_text(body, "pypi", "table")
                     if hits:
                         proj(here)["flags"].append(compromised_flag(rel, hits))
             elif REQUIREMENTS_RE.match(f):
@@ -1134,17 +1334,53 @@ def scan_extensions() -> list[dict]:
 
 # --------------------------------------------------------------------------- driving (cont.)
 
-def scan_root(root: Path, scanner: Scanner) -> tuple[list, list, list]:
+def link_record(rel: str, why: str) -> dict:
+    return {"path": rel, "agent": "symlink", "items": [{"category": "symlink", "path": "", "value": "", "flags": [
+        {"id": "config-symlink", "reason": why}]}]}
+
+
+def walk_tree(root: Path, links: list):
+    """os.walk, plus the agent config folders that are symlinks. os.walk lists those and never enters
+    them, but an agent does. One that leaves the scanned folder is reported instead of followed."""
+    top, seen = root.resolve(), set()
+    queue = [(root, False)]
+    while queue:
+        start, linked = queue.pop()
+        for dirpath, dirnames, filenames in os.walk(start):
+            here = Path(dirpath)
+            in_agent_dir = any(p.lower() in AGENT_DIRS for p in here.relative_to(root).parts)
+            for d in dirnames:
+                sub = here / d
+                if not sub.is_symlink() or not (in_agent_dir or d.lower() in CONFIG_DIRS | AGENT_DIRS):
+                    continue
+                rel, target = sub.relative_to(root).as_posix(), sub.resolve()
+                if target != top and top not in target.parents:
+                    links.append(link_record(rel, "is a link to a folder outside the one scanned, so nothing in it was "
+                                                  "checked; an agent still loads it. Scan the target too"))
+                elif (d.lower(), target) not in seen:
+                    seen.add((d.lower(), target))
+                    queue.append((sub, True))
+            yield here, dirnames, filenames, linked
+
+
+def scan_root(root: Path, scanner: Scanner, skipped: dict | None = None) -> tuple[list, list, list]:
     configs, docs, walked = [], [], []
+    skipped = {} if skipped is None else skipped
     root = root.expanduser()
     if root.is_file():
         agent = match_target(root) or "unknown"
         return [scan_config(root, agent, root.parent, scanner, root.name)], [], []
-    for dirpath, dirnames, filenames in os.walk(root):
-        here = Path(dirpath)
-        walked.append((here, list(dirnames), list(filenames)))
-        dirnames[:] = sorted(d for d in dirnames
-                             if d not in SKIP_DIRS and not os.path.exists(os.path.join(dirpath, d, "pyvenv.cfg")))
+    for here, dirnames, filenames, linked in walk_tree(root, configs):
+        if not linked and not BUILD_DIRS.intersection(here.relative_to(root).parts):
+            walked.append((here, [d for d in dirnames], list(filenames)))
+        skip = {d for d in dirnames if d in SKIP_DIRS or os.path.exists(here / d / "pyvenv.cfg")}
+        for d in skip - {".git"}:
+            skipped[d] = skipped.get(d, 0) + 1
+        dirnames[:] = sorted(set(dirnames) - skip)
+        for f in sorted(filenames):   # a file where a config folder belongs: a link git wrote out as text, or a dead link
+            if f.lower() in (CONFIG_DIRS | AGENT_DIRS) - {"hooks", ".clinerules"}:
+                configs.append(link_record((here / f).relative_to(root).as_posix(),
+                                           "is a file or a broken link where an agent expects a folder; read it by hand"))
         for f in sorted(filenames):
             p = here / f
             rel = p.relative_to(root).as_posix()
@@ -1152,7 +1388,7 @@ def scan_root(root: Path, scanner: Scanner) -> tuple[list, list, list]:
             if agent:
                 configs.append(scan_config(p, agent, root, scanner, rel))
             elif is_instruction(p, p.relative_to(root).parts):
-                d = scan_markdown(p, rel, scanner)
+                d = scan_markdown(p, rel, root, scanner)
                 if d:
                     docs.append(d)
     return configs, docs, scan_projects(root, walked)
@@ -1208,6 +1444,7 @@ ADVICE = ("Stolen AI keys get resold and run up bills (LLMjacking): give each to
 
 
 def print_text(report: dict) -> None:
+    skipped = report["skipped_folders"]
     print(f"agent-config-audit (read-only) on: {', '.join(report['roots'])}")
     print("values redacted; pass --show-values to see them" if report["redacted"]
           else "WARNING: --show-values is on; secrets below are printed as-is (history hits stay redacted)")
@@ -1270,6 +1507,8 @@ def print_text(report: dict) -> None:
             print(f"   !! {f['id']}: {f['reason']}")
     s = report["summary"]
     print("\n== summary")
+    if skipped:
+        print("   not looked into: " + ", ".join(f"{k} ({v})" for k, v in sorted(skipped.items())))
     cats = ", ".join(f"{v} {k}" for k, v in sorted(s["by_category"].items(), key=lambda kv: -kv[1])) or "none"
     print(f"   {s['config_files']} config file(s), {s['entries']} entries: {cats}")
     print(f"   {s['instruction_files_with_hits']} skill/instruction file(s) with shell, tool grants, hooks or hidden text")
@@ -1306,13 +1545,14 @@ def main(argv=None) -> int:
 
     scanner = Scanner(show=a.show_values)
     configs, docs, projects, roots = [], [], [], []
+    skipped: dict[str, int] = {}
     for r in a.roots:
         root = Path(r).expanduser()
         if not root.exists():
             print(f"no such path: {r}", file=sys.stderr)
             return 2
         roots.append(str(root))
-        c, d, p = scan_root(root, scanner)
+        c, d, p = scan_root(root, scanner, skipped)
         configs += c
         docs += d
         if len(a.roots) > 1:
@@ -1320,7 +1560,7 @@ def main(argv=None) -> int:
                 proj["path"] = f"{root.name}/{proj['path']}"
         projects += p
     report = {"roots": roots, "redacted": not a.show_values, "configs": configs, "instructions": docs,
-              "projects": projects}
+              "projects": projects, "skipped_folders": skipped}
     if a.user:
         roots.append("~ (user config)")
         configs += scan_user(scanner)

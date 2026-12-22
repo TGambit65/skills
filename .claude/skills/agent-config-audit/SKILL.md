@@ -21,7 +21,7 @@ and checks the first for hidden text.
 ## What it checks
 
 - **Config that runs code at startup**: hooks, status lines, MCP servers, plugins, skills
-  with inline shell, VS Code folder-open tasks. North Korean attackers hid a backdoor
+  with inline shell or hooks, dev container commands, VS Code folder-open tasks. North Korean attackers hid a backdoor
   download in `.claude/settings.json` hooks; an npm worm planted `SessionStart` hooks.
 - **Poisoned dependencies**: manifests with no lockfile, and known-bad releases pinned or
   installed, like agent-framework 1.26.1 and 1.26.2 on PyPI, which stole keys through a
@@ -60,7 +60,7 @@ and checks the first for hidden text.
 
 Use the path the user gave. With none, ask, and offer the current directory. A single
 repo is the usual case; a folder of repos works too (the scanner walks it, skipping
-`node_modules`, `.git`, virtualenvs and build output). When the user means "my agent
+`node_modules`, `.git`, virtualenvs and caches, and its summary names what it skipped). When the user means "my agent
 config" in general, add `--user` to include `~/.claude`, `~/.claude.json`, `~/.codex`,
 `~/.cursor`, `~/.gemini` and installed editor extensions.
 
@@ -106,6 +106,7 @@ leads, then read the entry itself.
 | `secret-in-config` | A literal key, password or token in env, headers, args or an allow rule. If the file was ever committed, rotating is required, not optional: it is still in git history. |
 | `runs-on-open` | A VS Code or Cursor task with `runOn: folderOpen`: runs the moment the folder opens, before any agent starts. |
 | `hidden-characters` | Zero-width or tag characters in an instruction file: instructions the agent reads and a reviewer cannot see. |
+| `config-symlink` | An agent config folder is a link that leaves the scanned folder, or a broken one. Nothing behind it was checked. Scan the target too. |
 | `plugin-source` | Adds a plugin marketplace. Plugins ship their own hooks and MCP servers. |
 | `hooks-reenabled` | A project file sets `disableAllHooks: false`, overriding a user who turned hooks off. |
 | `no-lockfile` | A manifest with dependencies and no lockfile (in its folder or above it), so every install takes the newest release. That is how a poisoned release reaches a machine. |
@@ -199,7 +200,7 @@ settings and the cleanup steps after a real compromise are in
   do not read it into context.
 - `scripts/_test_agent_config_audit.py`: builds a booby-trapped repo and a clean one in
   a temp dir, plus fake transcripts, virtualenvs and extensions, and checks every flag,
-redaction, and that the scan changes no file. Run
+  redaction, and that the scan changes no file. Run
   it after editing the scanner.
 - `references/remediation.md`: concrete fixes for individuals and teams, and what to
   do when a hook already ran.

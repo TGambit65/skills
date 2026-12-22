@@ -54,16 +54,45 @@ def safe_parts(path: str) -> list[str] | None:
     return parts
 
 
+def add_links(dest: Path, links: list) -> list[str]:
+    """Recreate the commit's symlinks, last, so no file is ever written through one. Only links that end
+    inside the snapshot are kept: an agent follows them, so the scanner has to see through them too.
+    The rest become a plain file holding the target, which the scanner reports for a config folder."""
+    notes, top = [], dest.resolve()
+    for target, to, _ in links:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(to, target, target_is_directory=(target.parent / os.fsdecode(to)).is_dir())
+        except (OSError, ValueError):
+            pass   # no right to create links, or the name is taken: written as text below
+    for target, to, path in links:
+        try:
+            inside = target.is_symlink() and top in target.resolve().parents
+        except (OSError, RuntimeError):   # a loop
+            inside = False
+        if inside:
+            continue
+        try:
+            if target.is_symlink():
+                target.unlink()
+            with open(target, "xb") as fh:
+                fh.write(to)
+            notes.append(f"link not followed: {path!r}")
+        except OSError as e:
+            notes.append(f"could not be written, left out: {path!r} ({type(e).__name__})")
+    return notes
+
+
 def snapshot(repo: str, commit: str, dest: Path) -> list[str]:
     """Write every file of `commit` under `dest`. Returns notes about files left out."""
-    notes = []
+    notes, links = [], []
     with subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, env=git_env()) as cat:
         for entry in git(repo, "ls-tree", "-r", "-l", "-z", "--full-tree", commit).split(b"\0"):
             if not entry:
                 continue
             meta, raw_path = entry.split(b"\t", 1)
-            _mode, kind, oid, size = meta.split()
+            mode, kind, oid, size = meta.split()
             path = os.fsdecode(raw_path)
             if kind != b"blob":
                 continue   # a submodule: its files are not in this repo
@@ -84,16 +113,18 @@ def snapshot(repo: str, commit: str, dest: Path) -> list[str]:
             data = cat.stdout.read(int(header[2]))
             cat.stdout.read(1)
             target = dest.joinpath(*parts)
+            if mode == b"120000":
+                links.append((target, data, path))
+                continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # "x": two names that differ only in case must not silently replace each other.
-                # A symlink is written as a plain file holding its target, never as a link.
                 with open(target, "xb") as fh:
                     fh.write(data)
             except OSError as e:
                 notes.append(f"could not be written, left out: {path!r} ({type(e).__name__})")
         cat.stdin.close()
-    return notes
+    return notes + add_links(dest, links)
 
 
 def main(argv=None) -> int:
