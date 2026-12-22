@@ -119,7 +119,7 @@ def diff_stat(rng: str) -> tuple[int, dict[str, int]]:
     out: dict[str, int] = {}
     i = 0
     while i < len(fields):
-        parts = fields[i].split("\t")
+        parts = fields[i].split("\t", 2)   # a name can hold a tab
         i += 1
         if len(parts) != 3:
             continue

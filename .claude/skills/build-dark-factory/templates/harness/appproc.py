@@ -96,7 +96,8 @@ class HttpApp:
         # A FILE, not a pipe. Nothing reads the pipe while the journey runs, and a pipe holds
         # about 64 KB: an app that logs a line or two per request filled it, blocked on its
         # next write, and a healthy app was reported as hung.
-        self.log = tempfile.TemporaryFile()
+        # Windows has no os.pread, so there log_tail opens the file a second time, by name.
+        self.log = tempfile.TemporaryFile() if hasattr(os, "pread") else tempfile.NamedTemporaryFile(delete=False)
         try:
             self.proc = subprocess.Popen(_argv(cmd), cwd=ROOT, stdout=self.log,
                                          stderr=subprocess.STDOUT)
@@ -121,23 +122,27 @@ class HttpApp:
                 self.proc.wait()
         if self.log:
             self.log.close()
+            if not hasattr(os, "pread"):
+                try:
+                    os.unlink(self.log.name)
+                except OSError:
+                    pass                         # something the app started still holds it
             self.log = None
 
     def log_tail(self, size: int = 1500) -> str:
         """The end of what the app printed, for a failure message."""
         if not self.log:
             return ""
-        # os.pread leaves the shared file position alone, so the app keeps appending where it
-        # was; Windows has no pread, and there the position is put back.
+        # Never by moving our own handle's position: the app writes through the same one, and
+        # would carry on from wherever this left it.
         end = os.fstat(self.log.fileno()).st_size
         start = max(0, end - size)
         if hasattr(os, "pread"):
             data = os.pread(self.log.fileno(), size, start)
         else:
-            here = self.log.tell()
-            self.log.seek(start)
-            data = self.log.read(size)
-            self.log.seek(here)
+            with open(self.log.name, "rb") as again:
+                again.seek(start)
+                data = again.read(size)
         return "--- last output of the app ---\n" + data.decode("utf-8", "replace")
 
     def _await_health(self) -> None:

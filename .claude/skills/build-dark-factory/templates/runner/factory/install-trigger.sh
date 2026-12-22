@@ -48,25 +48,33 @@ esac
 
 say() { printf '%s\n' "$*"; }
 
-# The five time fields. A minute field stops at 59, so `*/90` is not "every 90 minutes" - cron
+# Only installing needs a valid interval: --status and --remove have to work with a wrong one too.
+require_interval() {
+  case "$INTERVAL_MIN" in
+    ''|*[!0-9]*|0*) say "REFUSING: FACTORY_INTERVAL_MINUTES is '$INTERVAL_MIN'; expected a whole number of minutes"; exit 1 ;;
+  esac
+}
+
+# Sets CRON_LINE. A minute field stops at 59, so `*/90` is not "every 90 minutes" - cron
 # rejects it, or runs it once an hour, depending on the cron.
-case "$INTERVAL_MIN" in
-  ''|*[!0-9]*|0*) say "REFUSING: FACTORY_INTERVAL_MINUTES is '$INTERVAL_MIN'; expected a whole number of minutes"; exit 1 ;;
-esac
-if   [ "$INTERVAL_MIN" -lt 60 ];   then CRON_WHEN="*/$INTERVAL_MIN * * * *"
-elif [ "$INTERVAL_MIN" -eq 60 ];   then CRON_WHEN="0 * * * *"
-elif [ "$INTERVAL_MIN" -eq 1440 ]; then CRON_WHEN="0 0 * * *"
-elif [ "$INTERVAL_MIN" -lt 1440 ] && [ $((INTERVAL_MIN % 60)) -eq 0 ]; then
-  CRON_WHEN="0 */$((INTERVAL_MIN / 60)) * * *"
-else
-  say "REFUSING: FACTORY_INTERVAL_MINUTES=$INTERVAL_MIN. Use 1 to 59, or whole hours up to 1440 (one day)."
-  exit 1
-fi
+set_cron_line() {
+  local when
+  require_interval
+  if   [ "$INTERVAL_MIN" -lt 60 ];   then when="*/$INTERVAL_MIN * * * *"
+  elif [ "$INTERVAL_MIN" -eq 60 ];   then when="0 * * * *"
+  elif [ "$INTERVAL_MIN" -eq 1440 ]; then when="0 0 * * *"
+  elif [ "$INTERVAL_MIN" -lt 1440 ] && [ $((INTERVAL_MIN % 60)) -eq 0 ]; then
+    when="0 */$((INTERVAL_MIN / 60)) * * *"
+  else
+    say "REFUSING: FACTORY_INTERVAL_MINUTES=$INTERVAL_MIN. Use 1 to 59, or whole hours up to 1440 (one day)."
+    exit 1
+  fi
+  CRON_LINE="$when cd $(cron_quote "$ROOT") && bash factory/orchestrator.sh >> $(cron_quote "$LOGFILE") 2>&1  # $TASK_NAME"
+}
 
 # Quoted for the shell cron runs, then `%` escaped for cron itself, which otherwise turns it
 # into a line break and cuts the command short there.
 cron_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" | sed 's/%/\\%/g'; }
-CRON_LINE="$CRON_WHEN cd $(cron_quote "$ROOT") && bash factory/orchestrator.sh >> $(cron_quote "$LOGFILE") 2>&1  # $TASK_NAME"
 
 # Prints this repository's cron entries (`mine`) or everything else (`others`). An entry is
 # ours when its trailing comment IS our name. Matching the name anywhere in the line also hit
@@ -132,6 +140,7 @@ status_windows() {
 
 install_linux_macos() {
   require_dial
+  set_cron_line
   if [ -n "$(cron_entries mine)" ]; then
     say "already armed; removing the old entry first"
     remove_linux_macos
@@ -158,6 +167,11 @@ remove_linux_macos() {
 
 install_windows() {
   require_dial
+  require_interval
+  if [ "$INTERVAL_MIN" -gt 1439 ]; then
+    say "REFUSING: FACTORY_INTERVAL_MINUTES=$INTERVAL_MIN. schtasks takes 1 to 1439 minutes."
+    exit 1
+  fi
   # A LAUNCHER FILE, not an inline command, and this is not tidiness.
   #
   # `schtasks /TR` is capped at 261 characters. An inline `bash -lc "cd <root> && ..."`
@@ -224,7 +238,7 @@ case "$ACTION" in
     case "$PLATFORM" in
       linux|macos) install_linux_macos ;;
       windows)     install_windows ;;
-      *) say "unknown platform. The line to schedule is:"; say "  $CRON_LINE"; exit 1 ;;
+      *) set_cron_line; say "unknown platform. The line to schedule is:"; say "  $CRON_LINE"; exit 1 ;;
     esac
     ;;
   --remove)

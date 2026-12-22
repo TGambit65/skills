@@ -69,7 +69,9 @@ if [ "${1:-}" = "--rollback" ]; then
   PREV=""
   for CANDIDATE in $(awk -v cur="$CURRENT" '
       $3 == "deploy"   { n++; sha[n] = $2; bad[$2] = 0; if ($2 == cur) last = n }
-      $3 == "rollback" { sub(/^from=/, "", $4); if ($4 != "") bad[$4] = 1 }
+      # Older rows have no from=. The build that was live then is the one the row before names.
+      $3 == "rollback" { sub(/^from=/, "", $4); from = $4 != "" ? $4 : live; if (from != "") bad[from] = 1 }
+      { live = $2 }
       END { for (i = (last ? last : n + 1) - 1; i > 0; i--)
               if (sha[i] != cur && !bad[sha[i]]) print sha[i] }' "$HISTORY"); do
     if [ -d "$BUILDS/$CANDIDATE" ]; then PREV="$CANDIDATE"; break; fi
@@ -78,8 +80,10 @@ if [ "${1:-}" = "--rollback" ]; then
   # The hold first. The dispatcher runs this script on every idle tick, and HEAD is still
   # the commit being rolled back from, so without it the next tick put the bad build back.
   echo "$(date -u +%FT%TZ) rolled back from $CURRENT to $PREV" > "$HOLD"
-  echo "$PREV" > "$POINTER"
+  # Then the record, then the pointer: cut short between the two, a second --rollback starts
+  # from the same build and picks the same target.
   echo "$(date -u +%FT%TZ) $PREV rollback from=$CURRENT" >> "$HISTORY"
+  echo "$PREV" > "$POINTER"
   echo "ROLLED_BACK to=$PREV from=$CURRENT"
   echo "HELD: nothing deploys until you run: bash factory/deploy.sh --resume"
   exit 0
@@ -197,6 +201,11 @@ done
 echo "HEALTH_CHECK_OK markers=$(echo "$FACTORY_HEALTH_MARKERS" | wc -w | tr -d ' ')"
 
 # --- swap --------------------------------------------------------------------
+# Again, because the build and the health check take a while: a rollback made meanwhile stands.
+if [ -f "$HOLD" ]; then
+  echo "DEPLOY_HELD: $(head -1 "$HOLD"). Pointer NOT moved."
+  exit 0
+fi
 echo "$SHA" > "$POINTER"
 echo "$(date -u +%FT%TZ) $SHA deploy" >> "$HISTORY"
 

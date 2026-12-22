@@ -1257,6 +1257,14 @@ def test_guard_counts_a_rename_once(f: Factory):
     has(out, "PROTECTED_OK", "moving eight files was refused as too large")
 
 
+@test("a tab in a file name dropped the file from the size count")
+def test_guard_counts_a_name_with_a_tab(f: Factory):
+    if sys.platform == "win32":
+        return
+    out = branch_with(f, "seq 1 5000 > \"$(printf 'a\\tb.txt')\"")
+    has(out, "SIZE_VIOLATION", "5000 lines were not counted")
+
+
 @test("rolling back twice went forward to the bad build, and the next idle tick deployed it "
       "again anyway")
 def test_rollback_goes_back_and_stays(f: Factory):
@@ -1280,6 +1288,19 @@ def test_rollback_goes_back_and_stays(f: Factory):
     ok(fixed not in shas, f"--resume did not deploy the fix:\n{out}")
     f.sh("bash factory/deploy.sh --rollback", env=env)
     ok(f.read("builds/CURRENT").strip() == shas[1], "rolled back to a build known to be bad")
+    # The same history as an older deploy.sh wrote it, without from=
+    f.write("builds/HISTORY", re.sub(r" from=\S+", "", f.read("builds/HISTORY")))
+    f.write("builds/CURRENT", fixed + "\n")
+    f.sh("bash factory/deploy.sh --rollback", env=env)
+    ok(f.read("builds/CURRENT").strip() == shas[1], "an old rollback row was not understood")
+
+
+@test("a rollback made while a deploy was checking its build was overwritten by that deploy")
+def test_rollback_beats_a_deploy_under_way(f: Factory):
+    env = {"FACTORY_BUILD_INCLUDE": "app.py", "FACTORY_HEALTH_MARKERS": "app",
+           "FACTORY_HEALTH_CMD": "python app.py && echo held > ../HOLD"}
+    rc, out = f.sh("bash factory/deploy.sh", env=env)
+    ok("DEPLOY_HELD" in out and not f.read("builds/CURRENT"), f"published over a hold:\n{out}")
 
 
 @test("from level 3 a health check that asserts nothing must not publish")
@@ -1357,6 +1378,10 @@ def test_cron_line_is_valid(f: Factory):
         for minutes in ("90", "0", "2000", "soon"):
             rc, out = trigger(g, "--install", FACTORY_INTERVAL_MINUTES=minutes)
             ok(rc != 0, f"an interval of {minutes!r} was accepted:\n{out}")
+            rc, out = trigger(g, "--status", FACTORY_INTERVAL_MINUTES=minutes, FACTORY_TASK_NAME="t")
+            ok(rc == 0 and "ARMED (cron)" in out, f"no status with an interval of {minutes!r}:\n{out}")
+        rc, out = trigger(g, "--remove", FACTORY_INTERVAL_MINUTES="90", FACTORY_TASK_NAME="t")
+        ok(rc == 0 and not g.read("cronbin/table").strip(), f"not disarmed:\n{out}")
         # What cron does with it: undo the `\\%`, hand the rest to sh.
         command = line.split(" ", 5)[5].replace("\\%", "%").replace(
             "bash factory/orchestrator.sh", "echo ran in")
@@ -1374,14 +1399,14 @@ def test_cron_line_is_valid(f: Factory):
 def test_task_names_differ_by_path(f: Factory):
     names = []
     for parent in ("a", "b"):
-        g = Factory(f.root / "twins" / parent / "app")
+        g = Factory(f.root / "twins" / parent / "my \u00e4pp")
         shutil.copytree(f.root / "factory", g.root / "factory")
         rc, out = g.sh("git init -q && unset FACTORY_TASK_NAME && . factory/config.sh && "
                        "echo $FACTORY_TASK_NAME")
         names.append(out.strip().splitlines()[-1])
         sys.path.insert(0, str(SKILL / "scripts"))
         import factory_doctor as D
-        ok(sys.platform == "win32" or names[-1] == D.task_names(g.root)[0],
+        ok(sys.platform == "win32" or re.sub("[^\x00-\x7f]", "--", names[-1]).replace(" ", "-") == D.task_names(g.root)[0],
            f"the doctor looks for {D.task_names(g.root)[0]}, the task is {names[-1]}")
     ok(names[0] != names[1], f"both are called {names[0]}")
 
@@ -1397,6 +1422,18 @@ def test_doctor_reads_the_enforced_list(f: Factory):
     f.write("factory/guard.py", src.replace('    "harness/*",\n', ""))
     rc, out = f.sh(cmd)
     has(out, "does not protect everything", "an unprotected harness was not reported")
+
+
+@test("a plain `PROTECTED = [...]` further down replaces the list, and the doctor kept adding")
+def test_doctor_reads_the_last_assignment(f: Factory):
+    sys.path.insert(0, str(SKILL / "scripts"))
+    import factory_doctor as D
+    guard = f.root / "g.py"
+    for text, want in (('PROTECTED = ["a"]\nPROTECTED += ["b"]\n', ["a", "b"]),
+                       ('PROTECTED = ["a"]\nPROTECTED = ["b"]\n', ["b"]),
+                       ('PROTECTED = ["a"]\nPROTECTED: list = other()\n', None)):
+        guard.write_text(text, encoding="utf-8")
+        ok(D.guard_patterns(guard) == want, f"{text!r} was read as {D.guard_patterns(guard)}")
 
 
 @test("a hand-started run recorded no cost, because the lock's exit trap replaced the one "
@@ -1926,6 +1963,27 @@ def test_harness_unquotes_arguments(f: Factory):
     install_harness(f, static='python harness/_args.py "foo bar" a')
     rc, out = ci(f)
     has(out, "STATIC_OK", f"a rung got its argument with the quotes:\n{out[-500:]}")
+
+
+@test("without os.pread (Windows), reading the app's log moved the position the app writes at")
+def test_log_tail_leaves_the_app_writing(f: Factory):
+    install_harness(f)
+    f.write("harness/_tail.py", """import os, sys
+if hasattr(os, "pread"):
+    del os.pread
+import appproc
+app = appproc.HttpApp({"http": {"start": sys.executable.replace("\\\\", "/") + " harness/_server.py {port}", "health_path": "/"}})
+with app:
+    name = app.log.name
+    for _ in range(3):
+        assert app.log_tail(10)
+        assert app.log.tell() == os.path.getsize(name), "the position moved"
+        app.get("/")
+print("REMOVED" if not os.path.exists(name) else "LEFT BEHIND")
+""")
+    f.write("harness/_server.py", NOISY_SERVER)
+    rc, out = f.sh("PYTHONPATH=harness python harness/_tail.py")
+    has(out, "REMOVED", "the log was not read or not removed")
 
 
 NOISY_SERVER = """import http.server, sys

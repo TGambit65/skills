@@ -378,8 +378,7 @@ def guard_patterns(guard: Path) -> "list[str] | None":
         tree = ast.parse(read(guard))
     except (SyntaxError, ValueError):
         return None
-    out: list[str] = []
-    found = False
+    out: "list[str] | None" = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -387,12 +386,15 @@ def guard_patterns(guard: Path) -> "list[str] | None":
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == "PROTECTED" for t in targets) \
-                and isinstance(node.value, ast.List):
-            found = True
-            out += [e.value for e in node.value.elts
-                    if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-    return out if found else None
+        if node.value is None or not any(isinstance(t, ast.Name) and t.id == "PROTECTED" for t in targets):
+            continue
+        listed = [e.value for e in node.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)] \
+            if isinstance(node.value, ast.List) else None
+        if not isinstance(node, ast.AugAssign):
+            out = listed                 # a plain `=` replaces whatever the list held before
+        elif listed and out is not None:
+            out += listed
+    return out
 
 
 def check_guard_list(root: Path, gov: dict[str, Path], rep: Report) -> None:
@@ -1104,7 +1106,9 @@ def task_names(root: Path) -> "list[str]":
     ends in the first 8 characters of git's blob hash of the path, and the older one."""
     path = root.resolve().as_posix().encode("utf-8")
     digest = hashlib.sha1(b"blob %d\0" % len(path) + path).hexdigest()[:8]
-    return [f"dark-factory-{root.resolve().name}-{digest}", f"dark-factory-{root.resolve().name}"]
+    # The installer's `tr`, which replaces byte by byte
+    name = re.sub(rb"[^A-Za-z0-9._-]", b"-", root.resolve().name.encode("utf-8")).decode("ascii")
+    return [f"dark-factory-{name}-{digest}", f"dark-factory-{root.resolve().name}"]
 
 
 def cron_line_is_for(line: str, root: Path) -> bool:

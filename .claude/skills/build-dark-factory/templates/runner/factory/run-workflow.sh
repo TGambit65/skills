@@ -74,7 +74,8 @@ else
   BASE="main"
 fi
 
-RUN="$(date -u +%Y%m%dT%H%M%S)-$WORKFLOW"
+# The process id, because two runs of one workflow can start in the same second.
+RUN="$(date -u +%Y%m%dT%H%M%S)-$$-$WORKFLOW"
 # ABSOLUTE, deliberately. Every node cd's into its worktree before running, so a relative
 # run directory resolves inside the worktree -- where it does not exist. The first real
 # headless lap failed exactly this way: every node's prompt render, stdout capture and
